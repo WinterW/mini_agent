@@ -1,0 +1,71 @@
+"""Application settings, loaded from .env / environment variables."""
+
+from __future__ import annotations
+
+from functools import lru_cache
+from pathlib import Path
+
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+class Settings(BaseSettings):
+    model_config = SettingsConfigDict(
+        env_file=".env",
+        env_file_encoding="utf-8",
+        extra="ignore",
+        case_sensitive=False,
+    )
+
+    LLM_PROVIDER: str = "openai"
+    LLM_MODEL: str = "gpt-4o-mini"
+    LLM_BASE_URL: str = ""
+    LLM_API_KEY: str = ""
+    ANTHROPIC_API_KEY: str = ""
+
+    MAX_STEPS: int = 10
+    TOOL_TIMEOUT: int = 60
+    SYSTEM_PROMPT: str = ""
+
+    SKILLS_PATHS: str = "./skills"
+    SKILLS_REPOS: str = ""
+    SKILLS_TRUSTED_PATHS: str = "./skills"
+    SKILLS_PRELOAD: str = ""
+    SKILL_MAX_INITIAL_LIST: int = 80
+
+    HOST: str = "0.0.0.0"
+    PORT: int = 8000
+
+    @property
+    def skills_paths(self) -> list[Path]:
+        return _parse_paths(self.SKILLS_PATHS)
+
+    @property
+    def skills_trusted_paths(self) -> list[Path]:
+        return _parse_paths(self.SKILLS_TRUSTED_PATHS)
+
+    @property
+    def skills_repos(self) -> list[str]:
+        return [s.strip() for s in self.SKILLS_REPOS.split(",") if s.strip()]
+
+    @property
+    def skills_preload(self) -> list[str]:
+        return [s.strip() for s in self.SKILLS_PRELOAD.split(",") if s.strip()]
+
+
+def _parse_paths(value: str) -> list[Path]:
+    """Split a colon- or comma-separated path list and expand ~ / env vars."""
+    if not value:
+        return []
+    raw = value.replace(",", ":")
+    out: list[Path] = []
+    for piece in raw.split(":"):
+        piece = piece.strip()
+        if not piece:
+            continue
+        out.append(Path(piece).expanduser().resolve())
+    return out
+
+
+@lru_cache(maxsize=1)
+def get_settings() -> Settings:
+    return Settings()  # type: ignore[call-arg]

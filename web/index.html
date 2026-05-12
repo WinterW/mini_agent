@@ -1,0 +1,398 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Mini Agent</title>
+<style>
+  :root {
+    --bg: #0f1115;
+    --panel: #161922;
+    --panel-2: #1d2230;
+    --border: #2a2f3d;
+    --text: #e6e8ee;
+    --muted: #8b91a3;
+    --accent: #6ea8fe;
+    --accent-2: #4dd4ac;
+    --warn: #ffb454;
+    --error: #ff6b6b;
+    --tool: #b58dff;
+  }
+  * { box-sizing: border-box; }
+  html, body { height: 100%; margin: 0; }
+  body {
+    font: 14px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
+    background: var(--bg); color: var(--text);
+    display: flex; flex-direction: column;
+  }
+  header {
+    display: flex; align-items: center; gap: 12px;
+    padding: 10px 16px; border-bottom: 1px solid var(--border);
+    background: var(--panel);
+  }
+  header h1 { margin: 0; font-size: 15px; font-weight: 600; }
+  header .spacer { flex: 1; }
+  header button {
+    background: var(--panel-2); color: var(--text); border: 1px solid var(--border);
+    padding: 6px 12px; border-radius: 6px; cursor: pointer;
+  }
+  header button:hover { border-color: var(--accent); }
+  #status { color: var(--muted); font-size: 12px; }
+  main {
+    flex: 1; display: flex; min-height: 0;
+  }
+  #thread {
+    flex: 1; overflow-y: auto; padding: 16px 24px;
+    display: flex; flex-direction: column; gap: 12px;
+  }
+  #drawer {
+    width: 0; transition: width 0.2s ease;
+    border-left: 1px solid var(--border); background: var(--panel);
+    overflow: hidden;
+  }
+  #drawer.open { width: 360px; }
+  #drawer-inner { padding: 16px; min-width: 360px; }
+  #drawer h2 { margin-top: 0; font-size: 14px; }
+  #drawer label { display: block; font-size: 12px; color: var(--muted); margin: 10px 0 4px; }
+  #drawer input, #drawer textarea, #drawer select {
+    width: 100%; padding: 6px 8px; background: var(--panel-2);
+    border: 1px solid var(--border); color: var(--text); border-radius: 4px;
+    font-family: inherit; font-size: 13px;
+  }
+  #drawer textarea { min-height: 80px; resize: vertical; }
+  .skill-list { max-height: 220px; overflow-y: auto; border: 1px solid var(--border); border-radius: 4px; padding: 6px; background: var(--panel-2); }
+  .skill-item { font-size: 12px; padding: 4px 0; border-bottom: 1px dashed var(--border); }
+  .skill-item:last-child { border-bottom: none; }
+  .skill-item .n { font-weight: 600; color: var(--accent-2); }
+  .skill-item .d { color: var(--muted); }
+  footer {
+    border-top: 1px solid var(--border); padding: 12px 16px; background: var(--panel);
+  }
+  #composer { display: flex; gap: 8px; align-items: flex-end; }
+  #input {
+    flex: 1; min-height: 40px; max-height: 200px; resize: none;
+    padding: 10px 12px; background: var(--panel-2); color: var(--text);
+    border: 1px solid var(--border); border-radius: 8px; font-family: inherit; font-size: 14px;
+  }
+  #input:focus { outline: 2px solid var(--accent); border-color: var(--accent); }
+  #send {
+    padding: 10px 18px; background: var(--accent); color: #0f1115;
+    border: 0; border-radius: 8px; cursor: pointer; font-weight: 600;
+  }
+  #send:disabled { opacity: 0.5; cursor: not-allowed; }
+  .msg { padding: 12px 14px; border-radius: 10px; max-width: 92%; white-space: pre-wrap; word-wrap: break-word; }
+  .msg.user { align-self: flex-end; background: var(--accent); color: #0f1115; }
+  .msg.assistant { align-self: flex-start; background: var(--panel); border: 1px solid var(--border); }
+  .msg.system { align-self: center; background: transparent; color: var(--muted); font-size: 12px; font-style: italic; }
+  .bubble-tool {
+    align-self: flex-start; background: var(--panel-2); border: 1px solid var(--border);
+    border-left: 3px solid var(--tool); border-radius: 6px; padding: 8px 10px; font-family: ui-monospace, "SF Mono", Menlo, monospace; font-size: 12px;
+  }
+  .bubble-tool summary { cursor: pointer; color: var(--tool); font-weight: 600; }
+  .bubble-tool pre { margin: 6px 0 0; white-space: pre-wrap; color: var(--muted); max-height: 240px; overflow: auto; }
+  .bubble-skill {
+    align-self: flex-start; background: var(--panel-2); border: 1px solid var(--border);
+    border-left: 3px solid var(--accent-2); border-radius: 6px; padding: 8px 10px; font-size: 12px;
+  }
+  .bubble-skill .n { color: var(--accent-2); font-weight: 600; }
+  .bubble-error {
+    align-self: flex-start; background: rgba(255,107,107,0.1); border: 1px solid var(--error);
+    color: var(--error); border-radius: 6px; padding: 8px 12px;
+  }
+  .step-divider { align-self: center; font-size: 11px; color: var(--muted); margin: 4px 0; }
+  .pill { display: inline-block; padding: 1px 6px; border-radius: 999px; background: var(--panel-2); border: 1px solid var(--border); font-size: 11px; color: var(--muted); margin-left: 6px; }
+</style>
+</head>
+<body>
+
+<header>
+  <h1>Mini Agent</h1>
+  <span id="status">idle</span>
+  <span class="spacer"></span>
+  <button id="btn-clear">Clear</button>
+  <button id="btn-settings">Settings</button>
+</header>
+
+<main>
+  <div id="thread"></div>
+  <aside id="drawer">
+    <div id="drawer-inner">
+      <h2>Settings</h2>
+      <label>Provider</label>
+      <select id="cfg-provider">
+        <option value="">(env default)</option>
+        <option value="openai">openai (incl. OpenAI / DeepSeek / Qwen / vLLM / Ollama)</option>
+        <option value="anthropic">anthropic</option>
+      </select>
+      <label>Model override</label>
+      <input id="cfg-model" placeholder="leave empty to use env LLM_MODEL" />
+      <label>Max steps</label>
+      <input id="cfg-max-steps" type="number" min="1" max="100" placeholder="10" />
+      <label>System prompt override</label>
+      <textarea id="cfg-system" placeholder="leave empty to use defaults"></textarea>
+
+      <h2 style="margin-top: 22px;">
+        Skills
+        <span class="pill" id="skills-count">0</span>
+        <button id="btn-refresh-skills" style="float: right; padding: 2px 8px; font-size: 11px;">Refresh</button>
+      </h2>
+      <input id="skills-filter" placeholder="filter..." style="margin-bottom: 6px;" />
+      <div class="skill-list" id="skills-list"></div>
+    </div>
+  </aside>
+</main>
+
+<footer>
+  <div id="composer">
+    <textarea id="input" rows="1" placeholder="Send a message... (Enter to send, Shift+Enter for newline)"></textarea>
+    <button id="send">Send</button>
+  </div>
+</footer>
+
+<script>
+const $thread = document.getElementById('thread');
+const $input = document.getElementById('input');
+const $send = document.getElementById('send');
+const $status = document.getElementById('status');
+const $drawer = document.getElementById('drawer');
+const $skillsList = document.getElementById('skills-list');
+const $skillsCount = document.getElementById('skills-count');
+const $skillsFilter = document.getElementById('skills-filter');
+
+let history = [];          // [{role, content}]
+let abortController = null;
+let allSkills = [];
+
+function setStatus(text, cls) {
+  $status.textContent = text;
+  $status.style.color = cls === 'error' ? 'var(--error)' :
+                        cls === 'busy'  ? 'var(--warn)'  : 'var(--muted)';
+}
+
+function el(tag, cls, text) {
+  const e = document.createElement(tag);
+  if (cls) e.className = cls;
+  if (text != null) e.textContent = text;
+  return e;
+}
+
+function renderUser(text) {
+  const e = el('div', 'msg user', text);
+  $thread.appendChild(e);
+  scrollToBottom();
+}
+
+function startAssistant() {
+  const e = el('div', 'msg assistant', '');
+  $thread.appendChild(e);
+  scrollToBottom();
+  return e;
+}
+
+function appendStepDivider(idx) {
+  const e = el('div', 'step-divider', `— step ${idx + 1} —`);
+  $thread.appendChild(e);
+}
+
+function appendToolCall(call) {
+  const wrap = el('details', 'bubble-tool');
+  wrap.open = true;
+  const sum = el('summary', null, `tool_call: ${call.name}`);
+  wrap.appendChild(sum);
+  const pre = el('pre', null, JSON.stringify(call.arguments, null, 2));
+  wrap.appendChild(pre);
+  const result = el('pre', null, '...');
+  result.dataset.kind = 'result';
+  wrap.appendChild(result);
+  wrap._result = result;
+  $thread.appendChild(wrap);
+  return wrap;
+}
+
+function appendSkillLoaded(info) {
+  const wrap = el('div', 'bubble-skill');
+  wrap.innerHTML = `<span class="n">skill loaded:</span> ${info.name}` +
+                   (info.allowed_tools ? ` <span class="pill">allowed_tools: ${info.allowed_tools.join(', ')}</span>` : '') +
+                   (info.trusted ? ` <span class="pill" style="color:var(--accent-2)">trusted</span>` : '');
+  $thread.appendChild(wrap);
+}
+
+function appendError(msg) {
+  $thread.appendChild(el('div', 'bubble-error', msg));
+}
+
+function scrollToBottom() {
+  $thread.scrollTop = $thread.scrollHeight;
+}
+
+async function send() {
+  const text = $input.value.trim();
+  if (!text || abortController) return;
+  $input.value = '';
+  $input.style.height = 'auto';
+  history.push({ role: 'user', content: text });
+  renderUser(text);
+
+  let assistantEl = null;
+  let assistantText = '';
+  const pendingTools = new Map();   // id -> details element
+
+  abortController = new AbortController();
+  $send.disabled = true;
+  setStatus('thinking...', 'busy');
+
+  const cfg = {
+    messages: history,
+    provider: document.getElementById('cfg-provider').value || null,
+    model: document.getElementById('cfg-model').value || null,
+    system_prompt: document.getElementById('cfg-system').value || null,
+    max_steps: parseInt(document.getElementById('cfg-max-steps').value, 10) || null,
+  };
+
+  try {
+    const resp = await fetch('/api/chat', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'Accept': 'text/event-stream' },
+      body: JSON.stringify(cfg),
+      signal: abortController.signal,
+    });
+    if (!resp.ok || !resp.body) {
+      const err = await resp.text();
+      appendError(`HTTP ${resp.status}: ${err}`);
+      return;
+    }
+
+    const reader = resp.body.getReader();
+    const decoder = new TextDecoder('utf-8');
+    let buf = '';
+    let pendingAssistantToolCalls = [];
+
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buf += decoder.decode(value, { stream: true });
+      const events = buf.split(/\n\n/);
+      buf = events.pop() || '';
+      for (const block of events) {
+        if (!block.trim()) continue;
+        let evType = 'message';
+        const dataLines = [];
+        for (const line of block.split(/\n/)) {
+          if (line.startsWith('event:')) evType = line.slice(6).trim();
+          else if (line.startsWith('data:')) dataLines.push(line.slice(5).trim());
+        }
+        let data;
+        try { data = JSON.parse(dataLines.join('\n')); }
+        catch { data = dataLines.join('\n'); }
+
+        if (evType === 'step') {
+          appendStepDivider(data.index);
+          if (data.index > 0) {
+            // close out previous turn's accumulator
+            assistantEl = null;
+            assistantText = '';
+          }
+        } else if (evType === 'token') {
+          if (!assistantEl) assistantEl = startAssistant();
+          assistantText += (data.text || '');
+          assistantEl.textContent = assistantText;
+          scrollToBottom();
+        } else if (evType === 'tool_call') {
+          const wrap = appendToolCall(data);
+          pendingTools.set(data.id, wrap);
+          pendingAssistantToolCalls.push(data);
+        } else if (evType === 'tool_result') {
+          const wrap = pendingTools.get(data.id);
+          if (wrap && wrap._result) {
+            wrap._result.textContent = data.result;
+          }
+          scrollToBottom();
+        } else if (evType === 'skill_loaded') {
+          appendSkillLoaded(data);
+        } else if (evType === 'skill_script_executed') {
+          // already shown as tool_result; keep silent
+        } else if (evType === 'done') {
+          if (assistantText || pendingAssistantToolCalls.length) {
+            history.push({
+              role: 'assistant',
+              content: assistantText,
+              tool_calls: pendingAssistantToolCalls,
+            });
+          }
+          setStatus('idle');
+        } else if (evType === 'error') {
+          appendError(typeof data === 'string' ? data : (data.message || JSON.stringify(data)));
+          setStatus('error', 'error');
+        }
+      }
+    }
+  } catch (exc) {
+    if (exc.name !== 'AbortError') appendError(String(exc));
+  } finally {
+    $send.disabled = false;
+    abortController = null;
+    if ($status.textContent === 'thinking...') setStatus('idle');
+  }
+}
+
+$send.addEventListener('click', send);
+$input.addEventListener('keydown', (e) => {
+  if (e.key === 'Enter' && !e.shiftKey) {
+    e.preventDefault();
+    send();
+  }
+});
+$input.addEventListener('input', () => {
+  $input.style.height = 'auto';
+  $input.style.height = Math.min($input.scrollHeight, 200) + 'px';
+});
+
+document.getElementById('btn-clear').addEventListener('click', () => {
+  history = [];
+  $thread.innerHTML = '';
+  setStatus('idle');
+});
+
+document.getElementById('btn-settings').addEventListener('click', () => {
+  $drawer.classList.toggle('open');
+});
+
+async function loadSkills() {
+  try {
+    const r = await fetch('/api/skills');
+    const j = await r.json();
+    allSkills = j.skills || [];
+    $skillsCount.textContent = allSkills.length;
+    renderSkills();
+  } catch (e) {
+    console.error('skills load failed', e);
+  }
+}
+
+function renderSkills() {
+  const q = ($skillsFilter.value || '').toLowerCase();
+  $skillsList.innerHTML = '';
+  let shown = 0;
+  for (const s of allSkills) {
+    if (q && !(s.name.toLowerCase().includes(q) || (s.description || '').toLowerCase().includes(q))) continue;
+    const item = el('div', 'skill-item');
+    item.innerHTML = `<div class="n">${s.name}${s.trusted ? ' ⭐' : ''}</div>` +
+                     `<div class="d">${(s.description || '').slice(0, 200)}</div>`;
+    $skillsList.appendChild(item);
+    if (++shown >= 200) break;
+  }
+}
+
+$skillsFilter.addEventListener('input', renderSkills);
+
+document.getElementById('btn-refresh-skills').addEventListener('click', async () => {
+  setStatus('refreshing skills...', 'busy');
+  await fetch('/api/skills/refresh', { method: 'POST' });
+  await loadSkills();
+  setStatus('idle');
+});
+
+loadSkills();
+</script>
+</body>
+</html>

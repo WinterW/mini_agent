@@ -1,0 +1,47 @@
+# Mini Agent
+
+A minimal but complete general-purpose LLM agent: Python + FastAPI + a single-file Web UI. Supports OpenAI, Anthropic, OpenAI-compatible endpoints (DeepSeek / Qwen / vLLM) and Ollama, with tool calling, SSE streaming, and consumption of the SKILL.md ecosystem.
+
+## TL;DR
+- Entry: [app/main.py](app/main.py) (FastAPI). UI: [web/index.html](web/index.html).
+- Core loop: [app/agent/core.py](app/agent/core.py), provider-agnostic.
+- Run: `uv run uvicorn app.main:app --reload` then open http://localhost:8000
+
+## Module boundaries (one-line rules)
+- [app/agent/](app/agent/) only depends on [app/agent/messages.py](app/agent/messages.py); **must not import** any LLM SDK.
+- [app/providers/](app/providers/) is the **only** place allowed to import `openai` / `anthropic`.
+- [app/tools/](app/tools/) functions must be decorated with `@tool` and use JSON-serializable arg types.
+- [app/skills/](app/skills/) handles SKILL.md discovery and exposes `list_skills` / `load_skill` / `run_skill_script` as regular tools.
+- [app/api/](app/api/) does HTTP/SSE encoding only — no business logic.
+
+## Common commands
+- Install: `uv sync` (or `uv pip install -e ".[dev]"`)
+- Test: `uv run pytest`
+- Serve (dev): `uv run uvicorn app.main:app --reload`
+- Docker: `docker compose up -d --build`
+- Docker + local Ollama: `docker compose --profile ollama up -d --build`
+- Tail logs: `docker compose logs -f app`
+
+## Documentation index (read on demand)
+- Architecture & data flow → [.prompts/architecture.md](.prompts/architecture.md)
+- Agent loop & events → [.prompts/agent-loop.md](.prompts/agent-loop.md)
+- Provider abstraction & adding a new provider → [.prompts/providers.md](.prompts/providers.md)
+- Tool protocol & adding a new tool → [.prompts/tools.md](.prompts/tools.md)
+- Skills ecosystem (SKILL.md protocol, sources, triggers, security) → [.prompts/skills.md](.prompts/skills.md)
+- Deployment (Docker / Compose / reverse proxy) → [.prompts/deployment.md](.prompts/deployment.md)
+- SSE API contract → [.prompts/api.md](.prompts/api.md)
+- Frontend structure → [.prompts/frontend.md](.prompts/frontend.md)
+- Coding conventions & sync checklist → [.prompts/conventions.md](.prompts/conventions.md)
+- Architectural decisions (ADR) → [.prompts/decisions.md](.prompts/decisions.md)
+- Project history → [.prompts/changelog.md](.prompts/changelog.md)
+
+## Modification sync protocol (mandatory)
+Before completing ANY code or config change, run this checklist:
+
+1. Does it introduce a new module / command / protocol? → Update **AGENT.md**.
+2. Does it affect any topic in `.prompts/` (architecture, providers, tools, agent-loop, api, frontend, skills, deployment, conventions)? → Update the matching `.prompts/*.md`.
+3. Does it change user-visible behavior (startup, configuration, UI, extension recipe)? → Update [README.md](README.md).
+4. Append one line to [.prompts/changelog.md](.prompts/changelog.md): `YYYY-MM-DD - one-line summary - touched: A, B, C`.
+5. Was it a technical decision with non-trivial trade-offs? → Add an ADR to [.prompts/decisions.md](.prompts/decisions.md) (Context / Decision / Consequences).
+
+The full checklist with examples lives in [.prompts/conventions.md](.prompts/conventions.md).
