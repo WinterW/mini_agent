@@ -8,7 +8,7 @@
 ## Features
 
 - **Multi-provider, low coupling.** OpenAI, Anthropic, OpenAI-compatible (DeepSeek / Qwen / vLLM), and local Ollama — all behind a single 1-method `LLMProvider` protocol.
-- **Tool calling.** `shell`, `fs_read` / `fs_write` / `fs_list`, `http_fetch` ship built-in. Adding a new tool is a single `@tool`-decorated function (auto JSON-Schema from type annotations).
+- **Tool calling.** `shell`, `fs_read` / `fs_write` / `fs_list`, `str_replace` / `insert_lines` / `create_file`, `grep` / `find_files`, `http_fetch` ship built-in. Edit tools auto-verify code with lint. Adding a new tool is a single `@tool`-decorated function (auto JSON-Schema from type annotations).
 - **Streaming end-to-end.** SSE from the model all the way to the browser, including token deltas, tool calls, and tool results.
 - **SKILL.md ecosystem.** Drop in any directory of `SKILL.md` files (Claude Code / Cursor / Codex compatible). Skills are listed in the system prompt and loaded on demand by the model. Trust domains and `allowed-tools` provide a sane safety floor.
 - **One-file UI.** `web/index.html` — no build, no framework, ~330 lines.
@@ -129,7 +129,7 @@ Detailed map: [.prompts/architecture.md](.prompts/architecture.md).
 
 ```bash
 uv sync
-uv run pytest                # 16 tests, ~1s
+uv run pytest                # 27 tests, ~1s
 uv run ruff check app tests
 uv run uvicorn app.main:app --reload
 ```

@@ -50,13 +50,42 @@ from . import fs, http_fetch, my_tool, shell  # noqa: F401
 
 ## Built-in tools
 
+### Filesystem
+
+| Name              | Purpose                                                      |
+|-------------------|--------------------------------------------------------------|
+| `fs_read`         | Read a file with line numbers (`LINE|content`). Supports `start_line`/`end_line` range. |
+| `fs_write`        | Write/append text to a file (creates parents).               |
+| `fs_list`         | List directory entries.                                      |
+
+### Editing (with auto-verification)
+
+| Name              | Purpose                                                      |
+|-------------------|--------------------------------------------------------------|
+| `str_replace`     | Replace one exact `old_str` with `new_str`. Returns diff + lint result for code files. |
+| `insert_lines`    | Insert content after a given line number.                    |
+| `create_file`     | Create a new file (refuses to overwrite existing).           |
+
+Edit tools automatically run a fast syntax lint (`ruff check --select E9,F63,F7,F82`) on code files (`.py`, `.js`, `.ts`, etc.) after each modification. The lint result is embedded in the tool's return value — the model cannot ignore errors.
+
+### Search
+
+| Name              | Purpose                                                      |
+|-------------------|--------------------------------------------------------------|
+| `grep`            | Regex search in files (via `rg`). Structured results: file, line, text. |
+| `find_files`      | Glob-based recursive file discovery. Excludes `.git`, `node_modules`, `__pycache__`. |
+
+### System
+
 | Name              | Purpose                                                      |
 |-------------------|--------------------------------------------------------------|
 | `shell`           | Run a shell command, return stdout/stderr (capped 64KiB).    |
-| `fs_read`         | Read a UTF-8 file (capped 256KiB).                           |
-| `fs_write`        | Write/append text to a file (creates parents).               |
-| `fs_list`         | List directory entries.                                      |
 | `http_fetch`      | HTTP GET a URL (capped 256KiB).                              |
+
+### Skills
+
+| Name              | Purpose                                                      |
+|-------------------|--------------------------------------------------------------|
 | `list_skills`     | Search skills by name/description.                           |
 | `load_skill`      | Load a skill's full body and metadata.                       |
 | `run_skill_script`| Run a script bundled in a trusted skill's directory.         |

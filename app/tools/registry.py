@@ -45,7 +45,7 @@ def _python_type_to_json_schema(annotation: Any) -> dict[str, Any]:
     origin = get_origin(annotation)
     args = get_args(annotation)
 
-    if origin is Union or origin is types.UnionType:
+    if origin is Union or (hasattr(types, "UnionType") and origin is types.UnionType):
         non_none = [a for a in args if a is not type(None)]
         if len(non_none) == 1:
             return _python_type_to_json_schema(non_none[0])
