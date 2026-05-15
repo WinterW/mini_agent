@@ -54,12 +54,49 @@
   #drawer-inner { padding: 16px; min-width: 360px; }
   #drawer h2 { margin-top: 0; font-size: 14px; }
   #drawer label { display: block; font-size: 12px; color: var(--muted); margin: 10px 0 4px; }
+  #drawer label.cfg-option-label {
+    margin: 0;
+    font-size: 13px;
+    font-weight: 500;
+    color: var(--text);
+    line-height: 1.35;
+  }
   #drawer input, #drawer textarea, #drawer select {
     width: 100%; padding: 6px 8px; background: var(--panel-2);
     border: 1px solid var(--border); color: var(--text); border-radius: 4px;
     font-family: inherit; font-size: 13px;
   }
   #drawer textarea { min-height: 80px; resize: vertical; }
+  .cfg-option {
+    margin-top: 12px;
+    padding: 12px;
+    background: var(--panel-2);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+  }
+  .cfg-option-row {
+    display: flex;
+    align-items: flex-start;
+    gap: 10px;
+  }
+  #drawer .cfg-option-row input[type="checkbox"] {
+    width: 18px;
+    height: 18px;
+    margin: 3px 0 0;
+    padding: 0;
+    flex-shrink: 0;
+    accent-color: var(--accent);
+    cursor: pointer;
+    border: none;
+    border-radius: 3px;
+  }
+  .cfg-option-body { min-width: 0; flex: 1; }
+  .cfg-option-desc {
+    font-size: 12px;
+    color: var(--muted);
+    margin: 6px 0 0;
+    line-height: 1.45;
+  }
   .skill-list { max-height: 220px; overflow-y: auto; border: 1px solid var(--border); border-radius: 4px; padding: 6px; background: var(--panel-2); }
   .skill-item { font-size: 12px; padding: 4px 0; border-bottom: 1px dashed var(--border); }
   .skill-item:last-child { border-bottom: none; }
@@ -128,6 +165,17 @@
       <input id="cfg-model" placeholder="leave empty to use env LLM_MODEL" />
       <label>Max steps</label>
       <input id="cfg-max-steps" type="number" min="1" max="100" placeholder="10" />
+      <div class="cfg-option">
+        <div class="cfg-option-row">
+          <input id="cfg-include-tool-context" type="checkbox" aria-describedby="cfg-tool-context-desc" />
+          <div class="cfg-option-body">
+            <label for="cfg-include-tool-context" class="cfg-option-label">Full tool context in requests</label>
+            <p id="cfg-tool-context-desc" class="cfg-option-desc">
+              On: each request replays assistant tool calls and tool results. Off: only user and non-empty assistant text (tool-only turns omitted, default).
+            </p>
+          </div>
+        </div>
+      </div>
       <label>System prompt override</label>
       <textarea id="cfg-system" placeholder="leave empty to use defaults"></textarea>
 
@@ -159,9 +207,40 @@ const $skillsList = document.getElementById('skills-list');
 const $skillsCount = document.getElementById('skills-count');
 const $skillsFilter = document.getElementById('skills-filter');
 
-let history = [];          // [{role, content}]
+let history = [];          // full trace: user, assistant (+tool_calls), tool, ...
 let abortController = null;
 let allSkills = [];
+
+const LS_TOOL_CTX = 'mini_agent_include_tool_context';
+
+function loadToolContextPref() {
+  const el = document.getElementById('cfg-include-tool-context');
+  const v = localStorage.getItem(LS_TOOL_CTX);
+  el.checked = v === null ? false : v === '1';
+  el.addEventListener('change', () => {
+    localStorage.setItem(LS_TOOL_CTX, el.checked ? '1' : '0');
+  });
+}
+
+/** Strip tool_calls / tool messages when switch is off (consistent partial context). */
+function messagesForRequest() {
+  const include = document.getElementById('cfg-include-tool-context').checked;
+  if (include) {
+    return history.map((m) => JSON.parse(JSON.stringify(m)));
+  }
+  return history
+    .map((m) => {
+      if (m.role === 'tool') return null;
+      if (m.role === 'assistant') {
+        const text = (m.content != null ? String(m.content) : '').trim();
+        // Without tool_calls, tool-only assistant turns are dropped (no usable text)
+        if (!text) return null;
+        return { role: 'assistant', content: text };
+      }
+      return { role: m.role, content: m.content != null ? m.content : '' };
+    })
+    .filter(Boolean);
+}
 
 function setStatus(text, cls) {
   $status.textContent = text;
@@ -242,7 +321,7 @@ async function send() {
   setStatus('thinking...', 'busy');
 
   const cfg = {
-    messages: history,
+    messages: messagesForRequest(),
     provider: document.getElementById('cfg-provider').value || null,
     model: document.getElementById('cfg-model').value || null,
     system_prompt: document.getElementById('cfg-system').value || null,
@@ -265,7 +344,30 @@ async function send() {
     const reader = resp.body.getReader();
     const decoder = new TextDecoder('utf-8');
     let buf = '';
-    let pendingAssistantToolCalls = [];
+    let stepAssistantText = '';
+    let stepToolCalls = [];
+    let stepToolResults = [];
+
+    function flushStepToHistory() {
+      if (!stepAssistantText && !stepToolCalls.length) return;
+      const assistantMsg = { role: 'assistant', content: stepAssistantText };
+      if (stepToolCalls.length) {
+        assistantMsg.tool_calls = stepToolCalls.map((tc) => ({
+          id: tc.id,
+          name: tc.name,
+          arguments: tc.arguments || {},
+        }));
+      }
+      history.push(assistantMsg);
+      for (const tr of stepToolResults) {
+        history.push({
+          role: 'tool',
+          content: tr.result,
+          tool_call_id: tr.id,
+          name: tr.name,
+        });
+      }
+    }
 
     while (true) {
       const { value, done } = await reader.read();
@@ -288,37 +390,37 @@ async function send() {
         if (evType === 'step') {
           appendStepDivider(data.index);
           if (data.index > 0) {
-            // close out previous turn's accumulator
+            flushStepToHistory();
             assistantEl = null;
             assistantText = '';
           }
+          stepAssistantText = '';
+          stepToolCalls = [];
+          stepToolResults = [];
         } else if (evType === 'token') {
           if (!assistantEl) assistantEl = startAssistant();
-          assistantText += (data.text || '');
+          const t = data.text || '';
+          assistantText += t;
+          stepAssistantText += t;
           assistantEl.textContent = assistantText;
           scrollToBottom();
         } else if (evType === 'tool_call') {
           const wrap = appendToolCall(data);
           pendingTools.set(data.id, wrap);
-          pendingAssistantToolCalls.push(data);
+          stepToolCalls.push(data);
         } else if (evType === 'tool_result') {
           const wrap = pendingTools.get(data.id);
           if (wrap && wrap._result) {
             wrap._result.textContent = data.result;
           }
+          stepToolResults.push({ id: data.id, name: data.name, result: data.result });
           scrollToBottom();
         } else if (evType === 'skill_loaded') {
           appendSkillLoaded(data);
         } else if (evType === 'skill_script_executed') {
           // already shown as tool_result; keep silent
         } else if (evType === 'done') {
-          if (assistantText || pendingAssistantToolCalls.length) {
-            history.push({
-              role: 'assistant',
-              content: assistantText,
-              tool_calls: pendingAssistantToolCalls,
-            });
-          }
+          flushStepToHistory();
           setStatus('idle');
         } else if (evType === 'error') {
           appendError(typeof data === 'string' ? data : (data.message || JSON.stringify(data)));
@@ -392,6 +494,7 @@ document.getElementById('btn-refresh-skills').addEventListener('click', async ()
   setStatus('idle');
 });
 
+loadToolContextPref();
 loadSkills();
 </script>
 </body>
