@@ -11,6 +11,8 @@
 - **Tool calling.** `shell`, `fs_read` / `fs_write` / `fs_list`, `str_replace` / `insert_lines` / `create_file`, `grep` / `find_files`, `http_fetch` ship built-in. Edit tools auto-verify code with lint. Adding a new tool is a single `@tool`-decorated function (auto JSON-Schema from type annotations).
 - **Streaming end-to-end.** SSE from the model all the way to the browser, including token deltas, tool calls, and tool results.
 - **SKILL.md ecosystem.** Drop in any directory of `SKILL.md` files (Claude Code / Cursor / Codex compatible). Skills are listed in the system prompt and loaded on demand by the model. Trust domains and `allowed-tools` provide a sane safety floor.
+- **Session & Memory.** Optional tiered memory system: session persistence (InMemory/SQLite/File), long-term facts retrieval, context compression. Zero overhead when disabled. Extensible via Protocol.
+- **Orchestration layer.** `AgentRunner` + per-scenario `Orchestrator` pattern. Built-in `DefaultOrchestrator` for personal assistant use; add new scenarios by writing a new class — no core changes.
 - **One-file UI.** `web/index.html` — no build, no framework, ~330 lines.
 - **Docker-first deployment.** Multi-stage `python:3.12-slim` image, `docker compose up -d --build`, optional `--profile ollama` for a self-contained stack.
 
@@ -115,11 +117,14 @@ app/
   providers/      # OpenAICompat + Anthropic adapters (the only place SDKs are imported)
   tools/          # @tool registry + built-in tools
   skills/         # SKILL.md discovery, registry, and tool surface
-  api/            # FastAPI routes (SSE chat, health, skills, tools)
+  memory/         # session management, long-term memory, compression (independent package)
+  api/            # FastAPI routes (SSE chat, sessions/memories, health, skills, tools)
+  runner.py       # AgentRunner building block (stateless)
+  orchestrator.py # DefaultOrchestrator (combines Runner + Memory)
   main.py         # FastAPI app with lifespan + static UI mount
 web/index.html    # single-file Web UI
-tests/            # pytest + pytest-asyncio
-.prompts/         # topical docs (architecture, providers, tools, skills, deployment, ...)
+tests/            # pytest + pytest-asyncio (56 tests)
+.prompts/         # topical docs (architecture, providers, tools, skills, memory, ...)
 AGENT.md          # progressive-disclosure entry for coding agents
 ```
 
@@ -129,7 +134,7 @@ Detailed map: [.prompts/architecture.md](.prompts/architecture.md).
 
 ```bash
 uv sync
-uv run pytest                # 27 tests, ~1s
+uv run pytest                # 56 tests, ~0.2s
 uv run ruff check app tests
 uv run uvicorn app.main:app --reload
 ```
@@ -147,7 +152,16 @@ curl -fsS http://localhost:8765/healthz
 | Route                       | Method | Purpose                                     |
 |-----------------------------|--------|---------------------------------------------|
 | `/`                         | GET    | Web UI                                      |
-| `/api/chat`                 | POST   | SSE chat stream                             |
+| `/api/chat`                 | POST   | SSE chat stream (supports `session_id`)     |
+| `/api/sessions`             | GET    | List sessions                               |
+| `/api/sessions`             | POST   | Create session                              |
+| `/api/sessions/{id}`        | GET    | Get session details                         |
+| `/api/sessions/{id}`        | DELETE | Delete session                              |
+| `/api/sessions/{id}/compress` | POST | Trigger context compression                 |
+| `/api/memories`             | GET    | List memories                               |
+| `/api/memories`             | POST   | Add a memory                                |
+| `/api/memories/search`      | POST   | Search memories                             |
+| `/api/memories/{id}`        | DELETE | Delete a memory                             |
 | `/api/tools`                | GET    | List registered tools                       |
 | `/api/skills`               | GET    | List discovered skills                      |
 | `/api/skills/refresh`       | POST   | Re-scan all skill sources                   |
@@ -165,6 +179,8 @@ For coding agents and contributors: [AGENT.md](AGENT.md) is the progressive-disc
 - [.prompts/providers.md](.prompts/providers.md)
 - [.prompts/tools.md](.prompts/tools.md)
 - [.prompts/skills.md](.prompts/skills.md)
+- [.prompts/memory.md](.prompts/memory.md) — session & memory system
+- [.prompts/orchestrator.md](.prompts/orchestrator.md) — orchestration layer
 - [.prompts/deployment.md](.prompts/deployment.md)
 - [.prompts/api.md](.prompts/api.md)
 - [.prompts/frontend.md](.prompts/frontend.md)

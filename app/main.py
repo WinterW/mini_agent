@@ -2,6 +2,7 @@
 
 Wires up:
 - ``/api/chat`` (SSE)
+- ``/api/sessions``, ``/api/memories`` (REST)
 - ``/api/skills``, ``/api/skills/refresh``
 - ``/api/tools``
 - ``/healthz``
@@ -18,8 +19,8 @@ from fastapi import FastAPI
 from fastapi.staticfiles import StaticFiles
 
 from . import skills, tools  # noqa: F401  (register tools; load skills package)
-from .api import chat, health
-from .state import init_skills
+from .api import chat, health, sessions
+from .state import init_memory, init_skills
 
 logging.basicConfig(
     level=logging.INFO,
@@ -31,19 +32,22 @@ logger = logging.getLogger(__name__)
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     n = await init_skills()
-    logger.info("ready: %d skills, %d tools", n, len(tools.REGISTRY.names()))
+    mm = init_memory()
+    mem_status = f"backend={mm.sessions.__class__.__name__}" if mm else "disabled"
+    logger.info("ready: %d skills, %d tools, memory=%s", n, len(tools.REGISTRY.names()), mem_status)
     yield
 
 
 app = FastAPI(
     title="Mini Agent",
     description="Minimal but complete general-purpose LLM agent.",
-    version="0.1.0",
+    version="0.2.0",
     lifespan=lifespan,
 )
 
 app.include_router(health.router)
 app.include_router(chat.router)
+app.include_router(sessions.router)
 
 WEB_DIR = Path(__file__).resolve().parent.parent / "web"
 if WEB_DIR.is_dir():

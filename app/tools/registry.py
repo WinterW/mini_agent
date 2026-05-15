@@ -106,6 +106,15 @@ class ToolRegistry:
     def all(self) -> list[ToolSpec]:
         return list(self._tools.values())
 
+    def subset(self, names: set[str]) -> ToolRegistry:
+        """Return a new registry containing only the named tools."""
+        sub = ToolRegistry()
+        for name in names:
+            spec = self._tools.get(name)
+            if spec is not None:
+                sub._tools[name] = spec
+        return sub
+
     def to_openai_schemas(self, allow: set[str] | None = None) -> list[dict[str, Any]]:
         return [
             t.to_openai_schema()

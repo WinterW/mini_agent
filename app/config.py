@@ -32,6 +32,12 @@ class Settings(BaseSettings):
     SKILLS_PRELOAD: str = ""
     SKILL_MAX_INITIAL_LIST: int = 80
 
+    MEMORY_BACKEND: str = ""
+    MEMORY_DATA_DIR: str = "./data/memory"
+    MEMORY_NAMESPACE: str = "default"
+    MEMORY_MAX_CONTEXT_MESSAGES: int = 50
+    MEMORY_COMPRESSOR: str = "truncate"
+
     HOST: str = "0.0.0.0"
     PORT: int = 8000
 

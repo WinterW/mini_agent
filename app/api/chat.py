@@ -7,14 +7,12 @@ import logging
 from typing import Any
 
 from fastapi import APIRouter, Request
-from fastapi.responses import JSONResponse, StreamingResponse
+from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
-from ..agent import Agent, Message
+from ..agent.messages import Message
 from ..config import get_settings
-from ..providers import get_provider
-from ..skills.registry import bind_skill_registry, reset_skill_registry
-from ..state import get_skill_registry
+from ..state import get_default_orchestrator, get_skill_registry
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
@@ -23,6 +21,7 @@ router = APIRouter()
 class MessageIn(BaseModel):
     role: str = Field(..., pattern="^(system|user|assistant|tool)$")
     content: str = ""
+    tool_calls: list[dict[str, Any]] | None = None
     tool_call_id: str | None = None
     name: str | None = None
 
@@ -33,6 +32,8 @@ class ChatRequest(BaseModel):
     model: str | None = None
     system_prompt: str | None = None
     max_steps: int | None = None
+    session_id: str | None = None
+    namespace: str = "default"
 
 
 def _sse(event: str, data: Any) -> bytes:
@@ -44,44 +45,25 @@ def _sse(event: str, data: Any) -> bytes:
 async def chat(req: ChatRequest, request: Request):
     """Stream the agent's events as SSE.
 
-    The client posts the full ``messages`` history; the server runs one agent
-    turn appending new assistant + tool messages and emits events as they
-    happen. Disconnects cancel the underlying generator.
+    When session_id is provided and memory is enabled, session history
+    is loaded and new messages are saved automatically. Otherwise behaves
+    the same as before -- stateless pass-through.
     """
     settings = get_settings()
     incoming = [Message.from_dict(m.model_dump()) for m in req.messages]
-
-    last_user: str | None = None
-    history: list[Message] = []
-    if incoming and incoming[-1].role == "user":
-        last_user = incoming[-1].content
-        history = incoming[:-1]
-    else:
-        history = incoming
-
-    try:
-        provider = get_provider(req.provider)
-    except Exception as exc:  # noqa: BLE001
-        return JSONResponse({"error": str(exc)}, status_code=400)
-
-    if req.model:
-        provider.model = req.model  # type: ignore[attr-defined]
-
-    skill_registry = get_skill_registry()
-    agent = Agent(
-        provider=provider,
-        skill_registry=skill_registry,
-        system_prompt=(req.system_prompt or settings.SYSTEM_PROMPT or ""),
-        max_steps=req.max_steps or settings.MAX_STEPS,
-        tool_timeout=settings.TOOL_TIMEOUT,
-        skill_index_limit=settings.SKILL_MAX_INITIAL_LIST,
-        history=history,
-    )
+    orch = get_default_orchestrator()
 
     async def gen():
-        token = bind_skill_registry(skill_registry)
         try:
-            async for ev in agent.run(last_user):
+            async for ev in orch.run(
+                messages=incoming,
+                session_id=req.session_id,
+                namespace=req.namespace,
+                system_prompt=req.system_prompt or settings.SYSTEM_PROMPT or "",
+                provider_name=req.provider,
+                model=req.model,
+                max_steps=req.max_steps,
+            ):
                 if await request.is_disconnected():
                     logger.info("client disconnected, stopping run")
                     break
@@ -89,8 +71,6 @@ async def chat(req: ChatRequest, request: Request):
         except Exception as exc:  # noqa: BLE001
             logger.exception("agent run crashed")
             yield _sse("error", {"message": str(exc)})
-        finally:
-            reset_skill_registry(token)
 
     return StreamingResponse(
         gen(),

@@ -12,6 +12,9 @@ A minimal but complete general-purpose LLM agent: Python + FastAPI + a single-fi
 - [app/providers/](app/providers/) is the **only** place allowed to import `openai` / `anthropic`.
 - [app/tools/](app/tools/) functions must be decorated with `@tool` and use JSON-serializable arg types.
 - [app/skills/](app/skills/) handles SKILL.md discovery and exposes `list_skills` / `load_skill` / `run_skill_script` as regular tools.
+- [app/memory/](app/memory/) is a standalone package — **must not import** from agent/tools/providers.
+- [app/runner.py](app/runner.py) is a stateless building block — creates and streams an Agent.
+- [app/orchestrator.py](app/orchestrator.py) combines Runner + Memory for a specific scenario.
 - [app/api/](app/api/) does HTTP/SSE encoding only — no business logic.
 
 ## Common commands
@@ -28,6 +31,8 @@ A minimal but complete general-purpose LLM agent: Python + FastAPI + a single-fi
 - Provider abstraction & adding a new provider → [.prompts/providers.md](.prompts/providers.md)
 - Tool protocol & adding a new tool → [.prompts/tools.md](.prompts/tools.md)
 - Skills ecosystem (SKILL.md protocol, sources, triggers, security) → [.prompts/skills.md](.prompts/skills.md)
+- Memory system (sessions, long-term memory, compression) → [.prompts/memory.md](.prompts/memory.md)
+- Orchestration layer (AgentRunner, DefaultOrchestrator, extending) → [.prompts/orchestrator.md](.prompts/orchestrator.md)
 - Deployment (Docker / Compose / reverse proxy) → [.prompts/deployment.md](.prompts/deployment.md)
 - SSE API contract → [.prompts/api.md](.prompts/api.md)
 - Frontend structure → [.prompts/frontend.md](.prompts/frontend.md)

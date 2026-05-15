@@ -18,7 +18,9 @@ All HTTP routes are mounted in [app/main.py](../app/main.py) under FastAPI. Stat
 }
 ```
 
-The server treats the **last** `user` message as the new turn; everything before it is replayed history. Assistant turns may include `tool_calls`. `tool` turns must include `tool_call_id`.
+The server treats the **last** `user` message as the new turn; everything before it is replayed history. Assistant turns may include `tool_calls`. `tool` turns must include `tool_call_id` and `name`. For a consistent replay, include every `tool` message that follows an assistant with `tool_calls`; omitting both saves tokens (the web UI can toggle this behavior).
+
+The bundled `web/index.html` keeps full transcripts locally and sends either the full chain or only `user` + plain `assistant` `content` depending on **Include tool context in requests** in Settings.
 
 ### Response
 
