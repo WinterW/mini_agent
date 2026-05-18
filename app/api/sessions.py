@@ -4,8 +4,8 @@ from __future__ import annotations
 
 from typing import Any
 
-from fastapi import APIRouter, HTTPException
-from pydantic import BaseModel
+from fastapi import APIRouter, HTTPException, Query
+from pydantic import BaseModel, Field
 
 from ..memory.models import MemoryEntry
 from ..state import get_memory_manager
@@ -23,12 +23,15 @@ def _require_memory():
 # ── Sessions ─────────────────────────────────────────────────────────
 
 class CreateSessionRequest(BaseModel):
-    namespace: str = "default"
-    title: str = ""
+    namespace: str = Field(default="default", min_length=1, max_length=128, pattern=r"^[\w.-]+$")
+    title: str = Field(default="", max_length=200)
 
 
 @router.get("/api/sessions")
-async def list_sessions(namespace: str = "default", limit: int = 50) -> dict:
+async def list_sessions(
+    namespace: str = Query(default="default", min_length=1, max_length=128, pattern=r"^[\w.-]+$"),
+    limit: int = Query(default=50, ge=1, le=200),
+) -> dict:
     mm = _require_memory()
     sessions = await mm.sessions.list_sessions(namespace, limit)
     return {"sessions": [s.to_dict() for s in sessions]}
@@ -73,22 +76,24 @@ async def compress_session(session_id: str) -> dict:
 # ── Memories ─────────────────────────────────────────────────────────
 
 class AddMemoryRequest(BaseModel):
-    content: str
-    namespace: str = "default"
-    kind: str = "fact"
-    tags: list[str] = []
-    metadata: dict[str, Any] = {}
+    content: str = Field(..., min_length=1, max_length=20_000)
+    namespace: str = Field(default="default", min_length=1, max_length=128, pattern=r"^[\w.-]+$")
+    kind: str = Field(default="fact", min_length=1, max_length=64, pattern=r"^[\w.-]+$")
+    tags: list[str] = Field(default_factory=list, max_length=50)
+    metadata: dict[str, Any] = Field(default_factory=dict)
 
 
 class SearchMemoryRequest(BaseModel):
-    query: str
-    namespace: str = "default"
-    limit: int = 5
+    query: str = Field(..., min_length=1, max_length=2_000)
+    namespace: str = Field(default="default", min_length=1, max_length=128, pattern=r"^[\w.-]+$")
+    limit: int = Field(default=5, ge=1, le=50)
 
 
 @router.get("/api/memories")
 async def list_memories(
-    namespace: str = "default", kind: str | None = None, limit: int = 50,
+    namespace: str = Query(default="default", min_length=1, max_length=128, pattern=r"^[\w.-]+$"),
+    kind: str | None = Query(default=None, min_length=1, max_length=64, pattern=r"^[\w.-]+$"),
+    limit: int = Query(default=50, ge=1, le=200),
 ) -> dict:
     mm = _require_memory()
     if mm.memories is None:

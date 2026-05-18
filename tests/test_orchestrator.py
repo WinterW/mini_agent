@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import AsyncIterator
 from unittest.mock import patch
 
-from app.agent.messages import Event, Message, ToolCall
+from app.agent.messages import Event, Message
 from app.memory.manager import MemoryManager
 from app.memory.stores.memory_store import InMemoryMemoryStore, InMemorySessionStore
 from app.orchestrator import DefaultOrchestrator
@@ -79,9 +80,6 @@ class TestAgentRunner:
             Event("token", {"text": "ok"}),
             Event("done", None),
         ])
-
-        agents_created = []
-        original_init = AgentRunner.__init__
 
         with patch("app.runner.get_provider", return_value=provider):
             with patch("app.runner.Agent") as MockAgent:
@@ -214,3 +212,34 @@ class TestDefaultOrchestrator:
 
                 call_kwargs = mock_run.call_args
                 assert call_kwargs[1]["max_steps"] == 7
+
+    async def test_concurrent_sessions_save_their_own_messages(self):
+        """Concurrent runs must not share AgentRunner.last_new_messages for persistence."""
+        session_store = InMemorySessionStore()
+        memory_store = InMemoryMemoryStore()
+        manager = MemoryManager(sessions=session_store, memories=memory_store)
+        runner = AgentRunner(tool_registry=ToolRegistry(), max_steps=5)
+        orch = DefaultOrchestrator(runner=runner, memory=manager)
+
+        class EchoProvider:
+            model = "test-model"
+
+            async def stream(self, messages, tools):
+                await asyncio.sleep(0.01)
+                user = next(m.content for m in reversed(messages) if m.role == "user")
+                yield Event("token", {"text": f"reply:{user}"})
+                yield Event("done", None)
+
+        async def run_one(session_id: str, text: str):
+            with patch("app.runner.get_provider", return_value=EchoProvider()):
+                async for _ in orch.run([Message("user", text)], session_id=session_id):
+                    pass
+
+        await asyncio.gather(run_one("s1", "one"), run_one("s2", "two"))
+
+        s1 = await session_store.get("s1")
+        s2 = await session_store.get("s2")
+        assert s1 is not None
+        assert s2 is not None
+        assert [m["content"] for m in s1.messages if m["role"] == "assistant"] == ["reply:one"]
+        assert [m["content"] for m in s2.messages if m["role"] == "assistant"] == ["reply:two"]

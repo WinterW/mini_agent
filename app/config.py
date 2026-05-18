@@ -25,6 +25,11 @@ class Settings(BaseSettings):
     MAX_STEPS: int = 10
     TOOL_TIMEOUT: int = 60
     SYSTEM_PROMPT: str = ""
+    TOOL_WORKSPACE_ROOTS: str = "."
+    ENABLE_SHELL_TOOL: bool = True
+    SHELL_WORKING_DIR: str = "."
+    HTTP_FETCH_ALLOWED_HOSTS: str = ""
+    HTTP_FETCH_ALLOW_PRIVATE_IPS: bool = False
 
     SKILLS_PATHS: str = "./skills"
     SKILLS_REPOS: str = ""
@@ -56,6 +61,18 @@ class Settings(BaseSettings):
     @property
     def skills_preload(self) -> list[str]:
         return [s.strip() for s in self.SKILLS_PRELOAD.split(",") if s.strip()]
+
+    @property
+    def tool_workspace_roots(self) -> list[Path]:
+        return _parse_paths(self.TOOL_WORKSPACE_ROOTS)
+
+    @property
+    def shell_working_dir(self) -> Path:
+        return Path(self.SHELL_WORKING_DIR).expanduser().resolve()
+
+    @property
+    def http_fetch_allowed_hosts(self) -> set[str]:
+        return {s.strip().lower() for s in self.HTTP_FETCH_ALLOWED_HOSTS.split(",") if s.strip()}
 
 
 def _parse_paths(value: str) -> list[Path]:

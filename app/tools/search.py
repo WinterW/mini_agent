@@ -6,17 +6,12 @@ import asyncio
 import fnmatch
 from pathlib import Path
 
+from .policy import resolve_workspace_path
 from .registry import ToolError, tool
 
 _EXCLUDED_DIRS = {".git", "__pycache__", "node_modules", ".venv", ".mypy_cache", ".ruff_cache"}
 
 _MAX_OUTPUT = 64 * 1024
-
-
-def _resolve(path: str) -> Path:
-    if not path:
-        raise ToolError("path must be non-empty")
-    return Path(path).expanduser()
 
 
 @tool
@@ -30,7 +25,7 @@ async def grep(pattern: str, path: str = ".", include: str = "", max_results: in
     if not pattern:
         raise ToolError("pattern must be non-empty")
 
-    base = _resolve(path)
+    base = resolve_workspace_path(path, must_exist=True)
     if not base.exists():
         raise ToolError(f"path does not exist: {base}")
 
@@ -106,7 +101,7 @@ def find_files(pattern: str, path: str = ".", max_results: int = 100) -> str:
     if not pattern:
         raise ToolError("pattern must be non-empty")
 
-    base = _resolve(path)
+    base = resolve_workspace_path(path, must_exist=True)
     if not base.is_dir():
         raise ToolError(f"not a directory: {base}")
 

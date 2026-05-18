@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 import sqlite3
 import time
 from pathlib import Path
@@ -48,6 +49,12 @@ CREATE TRIGGER IF NOT EXISTS memories_ad AFTER DELETE ON memories BEGIN
     INSERT INTO memories_fts(memories_fts, rowid, id, content, tags)
     VALUES ('delete', old.rowid, old.id, old.content, old.tags);
 END;
+CREATE TRIGGER IF NOT EXISTS memories_au AFTER UPDATE ON memories BEGIN
+    INSERT INTO memories_fts(memories_fts, rowid, id, content, tags)
+    VALUES ('delete', old.rowid, old.id, old.content, old.tags);
+    INSERT INTO memories_fts(rowid, id, content, tags)
+    VALUES (new.rowid, new.id, new.content, new.tags);
+END;
 """
 
 
@@ -65,6 +72,7 @@ class SQLiteSessionStore:
         self._db_path = str(db_path)
         Path(db_path).parent.mkdir(parents=True, exist_ok=True)
         self._conn = _connect(self._db_path)
+        self._lock = asyncio.Lock()
 
     async def get(self, session_id: str) -> Session | None:
         def _do() -> Session | None:
@@ -72,7 +80,8 @@ class SQLiteSessionStore:
             if not row:
                 return None
             return _row_to_session(row)
-        return await asyncio.to_thread(_do)
+        async with self._lock:
+            return await asyncio.to_thread(_do)
 
     async def save(self, session: Session) -> None:
         def _do() -> None:
@@ -90,7 +99,8 @@ class SQLiteSessionStore:
                 ),
             )
             self._conn.commit()
-        await asyncio.to_thread(_do)
+        async with self._lock:
+            await asyncio.to_thread(_do)
 
     async def list_sessions(self, namespace: str = "default", limit: int = 50) -> list[Session]:
         def _do() -> list[Session]:
@@ -99,14 +109,16 @@ class SQLiteSessionStore:
                 (namespace, limit),
             ).fetchall()
             return [_row_to_session(r) for r in rows]
-        return await asyncio.to_thread(_do)
+        async with self._lock:
+            return await asyncio.to_thread(_do)
 
     async def delete(self, session_id: str) -> bool:
         def _do() -> bool:
             cur = self._conn.execute("DELETE FROM sessions WHERE id=?", (session_id,))
             self._conn.commit()
             return cur.rowcount > 0
-        return await asyncio.to_thread(_do)
+        async with self._lock:
+            return await asyncio.to_thread(_do)
 
 
 class SQLiteMemoryStore:
@@ -114,13 +126,22 @@ class SQLiteMemoryStore:
         self._db_path = str(db_path)
         Path(db_path).parent.mkdir(parents=True, exist_ok=True)
         self._conn = _connect(self._db_path)
+        self._lock = asyncio.Lock()
 
     async def add(self, entry: MemoryEntry) -> str:
         def _do() -> str:
             self._conn.execute(
-                """INSERT OR REPLACE INTO memories
+                """INSERT INTO memories
                    (id, namespace, kind, content, tags, source_session_id, metadata, created_at)
-                   VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                   ON CONFLICT(id) DO UPDATE SET
+                       namespace=excluded.namespace,
+                       kind=excluded.kind,
+                       content=excluded.content,
+                       tags=excluded.tags,
+                       source_session_id=excluded.source_session_id,
+                       metadata=excluded.metadata,
+                       created_at=excluded.created_at""",
                 (
                     entry.id, entry.namespace, entry.kind, entry.content,
                     json.dumps(entry.tags, ensure_ascii=False),
@@ -131,7 +152,8 @@ class SQLiteMemoryStore:
             )
             self._conn.commit()
             return entry.id
-        return await asyncio.to_thread(_do)
+        async with self._lock:
+            return await asyncio.to_thread(_do)
 
     async def get(self, memory_id: str) -> MemoryEntry | None:
         def _do() -> MemoryEntry | None:
@@ -139,14 +161,16 @@ class SQLiteMemoryStore:
             if not row:
                 return None
             return _row_to_memory(row)
-        return await asyncio.to_thread(_do)
+        async with self._lock:
+            return await asyncio.to_thread(_do)
 
     async def delete(self, memory_id: str) -> bool:
         def _do() -> bool:
             cur = self._conn.execute("DELETE FROM memories WHERE id=?", (memory_id,))
             self._conn.commit()
             return cur.rowcount > 0
-        return await asyncio.to_thread(_do)
+        async with self._lock:
+            return await asyncio.to_thread(_do)
 
     async def list_memories(
         self,
@@ -169,20 +193,35 @@ class SQLiteMemoryStore:
                 tag_set = set(tags)
                 results = [e for e in results if tag_set.intersection(e.tags)]
             return results
-        return await asyncio.to_thread(_do)
+        async with self._lock:
+            return await asyncio.to_thread(_do)
 
     async def fts_search(self, query: str, namespace: str = "default", limit: int = 10) -> list[MemoryEntry]:
         """Full-text search using FTS5."""
+        fts_query = _to_fts_query(query)
+        if not fts_query:
+            return []
+
         def _do() -> list[MemoryEntry]:
             rows = self._conn.execute(
                 """SELECT m.* FROM memories m
                    JOIN memories_fts f ON m.id = f.id
                    WHERE memories_fts MATCH ? AND m.namespace = ?
                    ORDER BY rank LIMIT ?""",
-                (query, namespace, limit),
+                (fts_query, namespace, limit),
             ).fetchall()
             return [_row_to_memory(r) for r in rows]
-        return await asyncio.to_thread(_do)
+        async with self._lock:
+            return await asyncio.to_thread(_do)
+
+
+def _to_fts_query(query: str) -> str:
+    terms = re.findall(r"[\w-]+", query, flags=re.UNICODE)
+    quoted = []
+    for term in terms:
+        escaped = term.replace('"', '""')
+        quoted.append(f'"{escaped}"')
+    return " OR ".join(quoted)
 
 
 def _row_to_session(row: sqlite3.Row) -> Session:

@@ -11,6 +11,7 @@ A minimal but complete general-purpose LLM agent: Python + FastAPI + a single-fi
 - [app/agent/](app/agent/) only depends on [app/agent/messages.py](app/agent/messages.py); **must not import** any LLM SDK.
 - [app/providers/](app/providers/) is the **only** place allowed to import `openai` / `anthropic`.
 - [app/tools/](app/tools/) functions must be decorated with `@tool` and use JSON-serializable arg types.
+- Built-in file/edit/search tools must resolve paths through the shared tool policy (`TOOL_WORKSPACE_ROOTS`); shell/http_fetch safety switches live in config.
 - [app/skills/](app/skills/) handles SKILL.md discovery and exposes `list_skills` / `load_skill` / `run_skill_script` as regular tools.
 - [app/memory/](app/memory/) is a standalone package — **must not import** from agent/tools/providers.
 - [app/runner.py](app/runner.py) is a stateless building block — creates and streams an Agent.
@@ -24,6 +25,11 @@ A minimal but complete general-purpose LLM agent: Python + FastAPI + a single-fi
 - Docker: `docker compose up -d --build`
 - Docker + local Ollama: `docker compose --profile ollama up -d --build`
 - Tail logs: `docker compose logs -f app`
+
+## Tool safety env
+- `TOOL_WORKSPACE_ROOTS=.` limits fs/edit/search roots.
+- `ENABLE_SHELL_TOOL=true` and `SHELL_WORKING_DIR=.` control shell availability and cwd.
+- `HTTP_FETCH_ALLOWED_HOSTS=` and `HTTP_FETCH_ALLOW_PRIVATE_IPS=false` constrain outbound fetches.
 
 ## Documentation index (read on demand)
 - Architecture & data flow → [.prompts/architecture.md](.prompts/architecture.md)

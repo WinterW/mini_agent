@@ -6,9 +6,9 @@ import json
 import logging
 from typing import Any
 
-from fastapi import APIRouter, Request
+from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import StreamingResponse
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 from ..agent.messages import Message
 from ..config import get_settings
@@ -27,13 +27,24 @@ class MessageIn(BaseModel):
 
 
 class ChatRequest(BaseModel):
-    messages: list[MessageIn]
+    messages: list[MessageIn] = Field(..., min_length=1, max_length=200)
     provider: str | None = None
-    model: str | None = None
-    system_prompt: str | None = None
-    max_steps: int | None = None
-    session_id: str | None = None
-    namespace: str = "default"
+    model: str | None = Field(default=None, max_length=200)
+    system_prompt: str | None = Field(default=None, max_length=20_000)
+    max_steps: int | None = Field(default=None, ge=1, le=100)
+    session_id: str | None = Field(default=None, max_length=128)
+    namespace: str = Field(default="default", min_length=1, max_length=128, pattern=r"^[\w.-]+$")
+
+    @field_validator("provider")
+    @classmethod
+    def _provider_allowed(cls, value: str | None) -> str | None:
+        if value is None or value == "":
+            return value
+        provider = value.lower().strip()
+        allowed = {"openai", "openai_compat", "ollama", "deepseek", "qwen", "vllm", "anthropic"}
+        if provider not in allowed:
+            raise ValueError(f"provider must be one of: {', '.join(sorted(allowed))}")
+        return provider
 
 
 def _sse(event: str, data: Any) -> bytes:
@@ -50,7 +61,7 @@ async def chat(req: ChatRequest, request: Request):
     the same as before -- stateless pass-through.
     """
     settings = get_settings()
-    incoming = [Message.from_dict(m.model_dump()) for m in req.messages]
+    incoming = _incoming_messages(req)
     orch = get_default_orchestrator()
 
     async def gen():
@@ -83,6 +94,21 @@ async def chat(req: ChatRequest, request: Request):
     )
 
 
+def _incoming_messages(req: ChatRequest) -> list[Message]:
+    """Normalize request messages.
+
+    In session mode, the server owns persisted history. The client may display
+    history locally, but only the latest user turn should enter orchestration.
+    """
+    incoming = [Message.from_dict(m.model_dump()) for m in req.messages]
+    if not req.session_id:
+        return incoming
+    for message in reversed(incoming):
+        if message.role == "user" and message.content:
+            return [message]
+    raise HTTPException(422, "session chat requires a user message")
+
+
 @router.get("/api/skills")
 async def list_skills_endpoint() -> dict:
     """List skills currently in the registry."""
@@ -104,11 +130,11 @@ async def refresh_skills_endpoint() -> dict:
 @router.get("/api/tools")
 async def list_tools_endpoint() -> dict:
     """List all currently registered tools."""
-    from ..tools import REGISTRY
+    from ..tools import visible_specs
 
     return {
         "tools": [
             {"name": s.name, "description": s.description, "parameters": s.parameters}
-            for s in REGISTRY.all()
+            for s in visible_specs()
         ]
     }

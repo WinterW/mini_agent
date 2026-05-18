@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from typing import Any
 
+from ..agent.messages import Message
+
 _CHARS_PER_TOKEN = 4
 
 
@@ -73,8 +75,8 @@ class SummaryCompressor:
 
     async def _llm_summarize(self, evicted_summary: str) -> str:
         prompt_msgs = [
-            {"role": "system", "content": "Summarize the following conversation excerpt in 2-3 sentences. Be concise."},
-            {"role": "user", "content": evicted_summary},
+            Message("system", "Summarize the following conversation excerpt in 2-3 sentences. Be concise."),
+            Message("user", evicted_summary),
         ]
         text_parts: list[str] = []
         async for ev in self._provider.stream(prompt_msgs, []):

@@ -12,6 +12,7 @@ flowchart LR
     OAI --> OpenAI[(OpenAI / DeepSeek / Qwen / vLLM / Ollama)]
     ANT --> Claude[(Anthropic)]
     Agent -->|"invoke(name, args)"| Registry["Tool registry"]
+    Registry --> Policy["Tool safety policy<br/>workspace roots / shell / fetch"]
     Registry --> ShellT[shell]
     Registry --> FsT[fs_read/write/list]
     Registry --> HttpT[http_fetch]
@@ -65,5 +66,6 @@ sequenceDiagram
 - **A single OpenAI-compat provider for five vendors**: OpenAI, DeepSeek, Qwen, vLLM, and Ollama all expose the same `/v1/chat/completions` shape; a `base_url` switch is the entire adapter logic.
 - **Skills tools are regular tools**: `load_skill` is just another `@tool`. The model decides when to call it. The Agent observes the call by name to emit audit events.
 - **Process-global SkillRegistry via ContextVar**: the Agent binds the registry per run so the global `@tool` functions can read it without dependency injection plumbing through every tool signature.
+- **Tool policy is shared**: filesystem, edit, and search tools resolve paths through one workspace-root policy; shell and HTTP fetch read explicit config switches before executing.
 
 For specifics on each box see the topical docs in `.prompts/`.

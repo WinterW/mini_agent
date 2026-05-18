@@ -48,12 +48,19 @@
   #drawer {
     width: 0; transition: width 0.2s ease;
     border-left: 1px solid var(--border); background: var(--panel);
-    overflow: hidden;
+    overflow-x: hidden; overflow-y: auto;
+    min-height: 0;
   }
-  #drawer.open { width: 360px; }
-  #drawer-inner { padding: 16px; min-width: 360px; }
+  #drawer.open { width: min(360px, 100vw); }
+  #drawer-inner { padding: 16px; width: min(360px, 100vw); min-width: 0; }
   #drawer h2 { margin-top: 0; font-size: 14px; }
   #drawer label { display: block; font-size: 12px; color: var(--muted); margin: 10px 0 4px; }
+  #drawer button {
+    background: var(--panel-2); color: var(--text); border: 1px solid var(--border);
+    border-radius: 4px; cursor: pointer; font-family: inherit; font-size: 13px;
+  }
+  #drawer button:hover:not(:disabled) { border-color: var(--accent); }
+  #drawer button:disabled { opacity: 0.45; cursor: not-allowed; }
   #drawer label.cfg-option-label {
     margin: 0;
     font-size: 13px;
@@ -146,6 +153,7 @@
   <h1>Mini Agent</h1>
   <span id="status">idle</span>
   <span class="spacer"></span>
+  <button id="btn-stop" disabled>Stop</button>
   <button id="btn-clear">Clear</button>
   <button id="btn-settings">Settings</button>
 </header>
@@ -179,6 +187,13 @@
       <label>System prompt override</label>
       <textarea id="cfg-system" placeholder="leave empty to use defaults"></textarea>
 
+      <h2 style="margin-top: 22px;">Sessions</h2>
+      <div style="display:flex; gap:6px;">
+        <select id="session-select" style="flex:1;"></select>
+        <button id="btn-new-session" style="padding:6px 8px;">New</button>
+      </div>
+      <p class="cfg-option-desc" id="session-status">Memory disabled or not loaded.</p>
+
       <h2 style="margin-top: 22px;">
         Skills
         <span class="pill" id="skills-count">0</span>
@@ -206,10 +221,15 @@ const $drawer = document.getElementById('drawer');
 const $skillsList = document.getElementById('skills-list');
 const $skillsCount = document.getElementById('skills-count');
 const $skillsFilter = document.getElementById('skills-filter');
+const $stop = document.getElementById('btn-stop');
+const $sessionSelect = document.getElementById('session-select');
+const $sessionStatus = document.getElementById('session-status');
+const $newSession = document.getElementById('btn-new-session');
 
 let history = [];          // full trace: user, assistant (+tool_calls), tool, ...
 let abortController = null;
 let allSkills = [];
+let currentSessionId = '';
 
 const LS_TOOL_CTX = 'mini_agent_include_tool_context';
 
@@ -240,6 +260,13 @@ function messagesForRequest() {
       return { role: m.role, content: m.content != null ? m.content : '' };
     })
     .filter(Boolean);
+}
+
+function messagesForCurrentTurn(text) {
+  if (currentSessionId) {
+    return [{ role: 'user', content: text }];
+  }
+  return messagesForRequest();
 }
 
 function setStatus(text, cls) {
@@ -290,9 +317,17 @@ function appendToolCall(call) {
 
 function appendSkillLoaded(info) {
   const wrap = el('div', 'bubble-skill');
-  wrap.innerHTML = `<span class="n">skill loaded:</span> ${info.name}` +
-                   (info.allowed_tools ? ` <span class="pill">allowed_tools: ${info.allowed_tools.join(', ')}</span>` : '') +
-                   (info.trusted ? ` <span class="pill" style="color:var(--accent-2)">trusted</span>` : '');
+  const label = el('span', 'n', 'skill loaded:');
+  wrap.appendChild(label);
+  wrap.appendChild(document.createTextNode(` ${info.name || ''}`));
+  if (info.allowed_tools) {
+    wrap.appendChild(el('span', 'pill', `allowed_tools: ${info.allowed_tools.join(', ')}`));
+  }
+  if (info.trusted) {
+    const trusted = el('span', 'pill', 'trusted');
+    trusted.style.color = 'var(--accent-2)';
+    wrap.appendChild(trusted);
+  }
   $thread.appendChild(wrap);
 }
 
@@ -318,14 +353,16 @@ async function send() {
 
   abortController = new AbortController();
   $send.disabled = true;
+  $stop.disabled = false;
   setStatus('thinking...', 'busy');
 
   const cfg = {
-    messages: messagesForRequest(),
+    messages: messagesForCurrentTurn(text),
     provider: document.getElementById('cfg-provider').value || null,
     model: document.getElementById('cfg-model').value || null,
     system_prompt: document.getElementById('cfg-system').value || null,
     max_steps: parseInt(document.getElementById('cfg-max-steps').value, 10) || null,
+    session_id: currentSessionId || null,
   };
 
   try {
@@ -432,12 +469,19 @@ async function send() {
     if (exc.name !== 'AbortError') appendError(String(exc));
   } finally {
     $send.disabled = false;
+    $stop.disabled = true;
     abortController = null;
     if ($status.textContent === 'thinking...') setStatus('idle');
   }
 }
 
 $send.addEventListener('click', send);
+$stop.addEventListener('click', () => {
+  if (abortController) {
+    abortController.abort();
+    setStatus('stopped');
+  }
+});
 $input.addEventListener('keydown', (e) => {
   if (e.key === 'Enter' && !e.shiftKey) {
     e.preventDefault();
@@ -478,8 +522,8 @@ function renderSkills() {
   for (const s of allSkills) {
     if (q && !(s.name.toLowerCase().includes(q) || (s.description || '').toLowerCase().includes(q))) continue;
     const item = el('div', 'skill-item');
-    item.innerHTML = `<div class="n">${s.name}${s.trusted ? ' ⭐' : ''}</div>` +
-                     `<div class="d">${(s.description || '').slice(0, 200)}</div>`;
+    item.appendChild(el('div', 'n', `${s.name}${s.trusted ? ' *' : ''}`));
+    item.appendChild(el('div', 'd', (s.description || '').slice(0, 200)));
     $skillsList.appendChild(item);
     if (++shown >= 200) break;
   }
@@ -496,6 +540,90 @@ document.getElementById('btn-refresh-skills').addEventListener('click', async ()
 
 loadToolContextPref();
 loadSkills();
+loadSessions();
+
+async function loadSessions() {
+  try {
+    const r = await fetch('/api/sessions?limit=100');
+    if (!r.ok) {
+      $sessionStatus.textContent = 'Memory disabled.';
+      $sessionSelect.innerHTML = '';
+      $sessionSelect.appendChild(new Option('(stateless)', ''));
+      $newSession.disabled = true;
+      $newSession.title = 'Set MEMORY_BACKEND to enable server-side sessions.';
+      return;
+    }
+    const j = await r.json();
+    const sessions = j.sessions || [];
+    $sessionSelect.innerHTML = '';
+    $sessionSelect.appendChild(new Option('(stateless)', ''));
+    for (const s of sessions) {
+      const label = s.title || s.id;
+      $sessionSelect.appendChild(new Option(label, s.id));
+    }
+    if (currentSessionId) $sessionSelect.value = currentSessionId;
+    $sessionStatus.textContent = `${sessions.length} session(s) available.`;
+    $newSession.disabled = false;
+    $newSession.title = '';
+  } catch {
+    $sessionStatus.textContent = 'Sessions unavailable.';
+    $newSession.disabled = true;
+    $newSession.title = 'Sessions API is unavailable.';
+  }
+}
+
+$sessionSelect.addEventListener('change', async () => {
+  currentSessionId = $sessionSelect.value;
+  history = [];
+  $thread.innerHTML = '';
+  if (!currentSessionId) return;
+  try {
+    const r = await fetch(`/api/sessions/${encodeURIComponent(currentSessionId)}`);
+    if (!r.ok) return;
+    const s = await r.json();
+    history = s.messages || [];
+    for (const m of history) {
+      if (m.role === 'user') renderUser(m.content || '');
+      else if (m.role === 'assistant' && m.content) {
+        const a = startAssistant();
+        a.textContent = m.content;
+      }
+    }
+  } catch {
+    appendError('Could not load session.');
+  }
+});
+
+document.getElementById('btn-new-session').addEventListener('click', async () => {
+  if ($newSession.disabled) {
+    $sessionStatus.textContent = 'Enable MEMORY_BACKEND to create sessions.';
+    return;
+  }
+  setStatus('creating session...', 'busy');
+  try {
+    const r = await fetch('/api/sessions', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ namespace: 'default' }),
+    });
+    if (!r.ok) {
+      $sessionStatus.textContent = r.status === 503 ? 'Memory disabled.' : `Could not create session (HTTP ${r.status}).`;
+      setStatus('idle');
+      return;
+    }
+    const s = await r.json();
+    currentSessionId = s.id;
+    history = [];
+    $thread.innerHTML = '';
+    await loadSessions();
+    $sessionSelect.value = currentSessionId;
+    $sessionStatus.textContent = 'New session created.';
+    setStatus('idle');
+  } catch {
+    $sessionStatus.textContent = 'Could not create session.';
+    setStatus('idle');
+  }
+});
 </script>
 </body>
 </html>

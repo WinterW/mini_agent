@@ -6,7 +6,7 @@ import logging
 from collections.abc import AsyncIterator
 from typing import TYPE_CHECKING
 
-from ..tools import REGISTRY, ToolError
+from ..tools import REGISTRY, ToolError, visible_specs
 from ..tools.registry import ToolRegistry
 from .messages import Event, Message, ToolCall
 from .prompts import DEFAULT_SYSTEM_PROMPT, render_skills_block
@@ -42,6 +42,7 @@ class Agent:
         max_steps: int = 10,
         tool_timeout: float = 60.0,
         skill_index_limit: int = 80,
+        skill_preload: list[str] | None = None,
         history: list[Message] | None = None,
     ) -> None:
         self.provider = provider
@@ -56,6 +57,9 @@ class Agent:
             sys_text += "\n" + render_skills_block(
                 self.skills.summarise(), self.skill_index_limit
             )
+            preload_block = _render_preloaded_skills(self.skills, skill_preload or [])
+            if preload_block:
+                sys_text += "\n" + preload_block
         self.messages: list[Message] = [Message("system", sys_text.strip())]
         if history:
             self.messages.extend(history)
@@ -72,6 +76,13 @@ class Agent:
             active_allow = self.skills.active_allowed_tools()
             if active_allow is not None:
                 allow = set(active_allow)
+        if self.tools is REGISTRY:
+            schemas = [
+                t.to_openai_schema()
+                for t in visible_specs()
+                if allow is None or t.name in allow
+            ]
+            return schemas
         return self.tools.to_openai_schemas(allow=allow)
 
     async def run(self, user_input: str | None = None) -> AsyncIterator[Event]:
@@ -161,3 +172,17 @@ def _stringify(value: object) -> str:
         return json.dumps(value, ensure_ascii=False, default=str)
     except Exception:  # noqa: BLE001
         return str(value)
+
+
+def _render_preloaded_skills(skill_registry: SkillRegistry, names: list[str]) -> str:
+    blocks: list[str] = []
+    for name in names:
+        rec = skill_registry.get(name)
+        if rec is None:
+            logger.warning("SKILLS_PRELOAD requested unknown skill: %s", name)
+            continue
+        body = rec.load_body()
+        blocks.append(f"## {rec.name}\n{body}")
+    if not blocks:
+        return ""
+    return "\nPRELOADED SKILLS\n" + "\n\n".join(blocks)

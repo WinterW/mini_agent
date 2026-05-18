@@ -36,6 +36,8 @@ MEMORY_COMPRESSOR=truncate     # "truncate" | "summary" | ""
 
 When `MEMORY_BACKEND=""` (default), the entire system is not initialized — zero overhead.
 
+SQLite stores serialize access through an async lock per store instance. FTS queries are tokenized and quoted before reaching SQLite so punctuation in user queries does not break search syntax. `MEMORY_COMPRESSOR=summary` calls providers with the internal `Message` model, matching normal provider contracts.
+
 ## Protocol Extension Points
 
 - **Custom store**: Implement `SessionStore` and/or `MemoryStore` protocol

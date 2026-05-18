@@ -19,6 +19,8 @@ services:
       - ${HOME}/.claude/skills:/skills-extra:ro
       # Persistent cache for git skill sources / index.
       - mini-agent-cache:/home/agent/.cache
+      # Persistent memory data when MEMORY_BACKEND=file or sqlite.
+      - mini-agent-data:/app/data
     extra_hosts:
       # Linux compatibility for host.docker.internal.
       - "host.docker.internal:host-gateway"
@@ -44,4 +46,5 @@ services:
 
 volumes:
   mini-agent-cache:
+  mini-agent-data:
   ollama-data:

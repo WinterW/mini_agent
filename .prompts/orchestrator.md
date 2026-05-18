@@ -29,6 +29,7 @@ Features:
 - Tool filtering via `tool_names` parameter
 - Provider/model override per-call
 - Separates last user message from history for `Agent.run(user_input)`
+- Optional `on_new_messages` callback for per-run persistence. `last_new_messages` remains for compatibility but orchestrators should not use it for concurrent session saves.
 
 ### DefaultOrchestrator (`app/orchestrator.py`)
 
@@ -40,6 +41,8 @@ Pipeline:
 3. Assemble system prompt + memory block
 4. Call `AgentRunner.run()`
 5. Save new messages, compress if needed
+
+`DefaultOrchestrator` captures new messages in a local list for each async run, so concurrent sessions using the shared runner cannot overwrite each other's persisted turns.
 
 ```python
 orch = DefaultOrchestrator(runner=runner, memory=memory_manager)

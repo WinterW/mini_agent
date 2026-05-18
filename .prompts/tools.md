@@ -24,6 +24,7 @@ Default values mark a parameter optional; arguments without defaults go into `re
 - Bound output sizes (max 64–256 KiB) — large tool results blow up the model's context.
 - Raise `ToolError("...")` for recoverable failures; the message is sent to the model so it can self-correct.
 - Async or sync are both fine; the registry handles both via `asyncio.to_thread`.
+- Built-in fs/edit/search tools must use the shared path policy in `app/tools/policy.py`; never resolve user paths directly.
 
 ## Adding a new tool (3 steps)
 
@@ -51,6 +52,8 @@ from . import fs, http_fetch, my_tool, shell  # noqa: F401
 ## Built-in tools
 
 ### Filesystem
+
+All filesystem, edit, and search tools are constrained to `TOOL_WORKSPACE_ROOTS` (default `.`). Symlinks and absolute paths are resolved before access, so escaping an allowed root is rejected.
 
 | Name              | Purpose                                                      |
 |-------------------|--------------------------------------------------------------|
@@ -81,6 +84,8 @@ Edit tools automatically run a fast syntax lint (`ruff check --select E9,F63,F7,
 |-------------------|--------------------------------------------------------------|
 | `shell`           | Run a shell command, return stdout/stderr (capped 64KiB).    |
 | `http_fetch`      | HTTP GET a URL (capped 256KiB).                              |
+
+`shell` is controlled by `ENABLE_SHELL_TOOL` and always runs from `SHELL_WORKING_DIR`. `http_fetch` rejects private/local resolved IPs unless `HTTP_FETCH_ALLOW_PRIVATE_IPS=true`, and can be restricted with `HTTP_FETCH_ALLOWED_HOSTS`.
 
 ### Skills
 

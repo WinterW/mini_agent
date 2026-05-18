@@ -45,8 +45,7 @@ class SQLiteFTSRetriever:
     ) -> list[MemoryEntry]:
         if not query.strip():
             return []
-        fts_query = " OR ".join(query.split())
-        return await self._store.fts_search(fts_query, namespace=namespace, limit=limit)  # type: ignore[attr-defined]
+        return await self._store.fts_search(query, namespace=namespace, limit=limit)  # type: ignore[attr-defined]
 
 
 def _score(entry: MemoryEntry, terms: list[str]) -> float:

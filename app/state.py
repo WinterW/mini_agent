@@ -57,7 +57,10 @@ async def init_skills() -> int:
         pairs.append((source.id, root))
 
     records = loader.load_from_paths(pairs)
-    _skill_registry = SkillRegistry(records)
+    if _skill_registry is None:
+        _skill_registry = SkillRegistry(records)
+    else:
+        _skill_registry.replace(records)
     logger.info("loaded %d skills from %d sources", len(records), len(pairs))
     return len(records)
 
@@ -125,6 +128,7 @@ def get_agent_runner() -> AgentRunner:
             max_steps=settings.MAX_STEPS,
             tool_timeout=settings.TOOL_TIMEOUT,
             skill_index_limit=settings.SKILL_MAX_INITIAL_LIST,
+            skill_preload=settings.skills_preload,
         )
     return _agent_runner
 

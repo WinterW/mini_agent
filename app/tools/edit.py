@@ -6,6 +6,7 @@ import difflib
 import subprocess
 from pathlib import Path
 
+from .policy import ensure_parent_allowed, resolve_workspace_path
 from .registry import ToolError, tool
 
 _CODE_EXTENSIONS = {".py", ".js", ".ts", ".jsx", ".tsx", ".go", ".rs", ".java", ".rb"}
@@ -15,12 +16,6 @@ _LINTERS: dict[str, list[str]] = {
 }
 
 _LINT_TIMEOUT = 5
-
-
-def _resolve(path: str) -> Path:
-    if not path:
-        raise ToolError("path must be non-empty")
-    return Path(path).expanduser()
 
 
 def _auto_verify(p: Path) -> str:
@@ -70,7 +65,7 @@ def str_replace(path: str, old_str: str, new_str: str) -> str:
     if old_str == new_str:
         raise ToolError("old_str and new_str are identical; no change needed")
 
-    p = _resolve(path)
+    p = resolve_workspace_path(path, must_exist=True)
     if not p.is_file():
         raise ToolError(f"not a file: {p}")
 
@@ -119,7 +114,7 @@ def insert_lines(path: str, after_line: int, content: str) -> str:
     if not content:
         raise ToolError("content must be non-empty")
 
-    p = _resolve(path)
+    p = resolve_workspace_path(path, must_exist=True)
     if not p.is_file():
         raise ToolError(f"not a file: {p}")
 
@@ -148,7 +143,8 @@ def insert_lines(path: str, after_line: int, content: str) -> str:
 @tool
 def create_file(path: str, content: str = "") -> str:
     """Create a new file with optional content. Refuses to overwrite existing files."""
-    p = _resolve(path)
+    p = resolve_workspace_path(path, must_exist=False)
+    ensure_parent_allowed(p)
     if p.exists():
         raise ToolError(f"file already exists: {p} (use str_replace to edit)")
     p.parent.mkdir(parents=True, exist_ok=True)

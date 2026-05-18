@@ -80,6 +80,10 @@ The Agent observes calls to `load_skill` and emits `Event("skill_loaded", ...)` 
 
 By default, third-party skills can be **read** (their body becomes part of the model's context) but cannot trigger their own scripts. Promote a path into `SKILLS_TRUSTED_PATHS` only after auditing it.
 
+`/api/skills/refresh` updates the existing in-memory `SkillRegistry` in place when one already exists. Shared runners keep seeing the refreshed records without needing process restart.
+
+`SKILLS_PRELOAD=name1,name2` eagerly appends those skill bodies to the system prompt at agent construction time. Unknown names are logged and skipped.
+
 ## Adding / installing a skill (3 steps)
 
 1. Drop a folder containing `SKILL.md` into one of `SKILLS_PATHS`, OR add a Git URL to `SKILLS_REPOS`.

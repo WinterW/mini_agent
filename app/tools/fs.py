@@ -2,18 +2,11 @@
 
 from __future__ import annotations
 
-from pathlib import Path
-
+from .policy import ensure_parent_allowed, resolve_workspace_path
 from .registry import ToolError, tool
 
 _MAX_READ = 256 * 1024  # 256KiB
 _MAX_LINES = 10_000
-
-
-def _resolve(path: str) -> Path:
-    if not path:
-        raise ToolError("path must be non-empty")
-    return Path(path).expanduser()
 
 
 @tool
@@ -24,7 +17,7 @@ def fs_read(path: str, start_line: int = 0, end_line: int = 0) -> str:
     When both are 0, returns the full file (capped at 256KiB / 10000 lines).
     Output format: ``LINE_NUMBER|content``.
     """
-    p = _resolve(path)
+    p = resolve_workspace_path(path, must_exist=True)
     if not p.is_file():
         raise ToolError(f"not a file: {p}")
 
@@ -62,7 +55,8 @@ def fs_read(path: str, start_line: int = 0, end_line: int = 0) -> str:
 @tool
 def fs_write(path: str, content: str, append: bool = False) -> str:
     """Write or append UTF-8 text to a file (creates parent directories)."""
-    p = _resolve(path)
+    p = resolve_workspace_path(path, must_exist=False)
+    ensure_parent_allowed(p)
     p.parent.mkdir(parents=True, exist_ok=True)
     mode = "a" if append else "w"
     with p.open(mode, encoding="utf-8") as fh:
@@ -73,7 +67,7 @@ def fs_write(path: str, content: str, append: bool = False) -> str:
 @tool
 def fs_list(path: str = ".", max_entries: int = 200) -> list[dict]:
     """List entries in a directory. Returns ``[{name, type, size}, ...]``."""
-    p = _resolve(path)
+    p = resolve_workspace_path(path, must_exist=True)
     if not p.is_dir():
         raise ToolError(f"not a directory: {p}")
     out: list[dict] = []

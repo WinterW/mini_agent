@@ -14,9 +14,13 @@ All HTTP routes are mounted in [app/main.py](../app/main.py) under FastAPI. Stat
   "provider": null,                // optional override
   "model": null,                   // optional override
   "system_prompt": null,           // optional
-  "max_steps": null                // optional
+  "max_steps": null,               // optional, 1..100
+  "session_id": null,
+  "namespace": "default"
 }
 ```
+
+Requests are validated before the SSE stream starts: `messages` must be non-empty, `max_steps` is capped, and `namespace` / session identifiers have length and character constraints.
 
 The server treats the **last** `user` message as the new turn; everything before it is replayed history. Assistant turns may include `tool_calls`. `tool` turns must include `tool_call_id` and `name`. For a consistent replay, include every `tool` message that follows an assistant with `tool_calls`; omitting both saves tokens (the web UI can toggle this behavior).
 
@@ -62,7 +66,7 @@ If the client closes the connection (`request.is_disconnected()`), the loop stop
 
 ### Errors
 
-- `400` JSON `{"error": "..."}` — bad provider name, missing API key, unparseable body.
+- `422` JSON — request validation failed before streaming starts.
 - Inline `event: error` — runtime errors (provider 5xx, max_steps exceeded). The HTTP response is still 200 because SSE began.
 
 ## `GET /api/tools`

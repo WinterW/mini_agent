@@ -82,3 +82,16 @@ Each ADR follows the **Context / Decision / Consequences** template.
 - Pro: skill updates don't require rebuilds.
 - Pro: easier per-user/tenant separation in shared deployments.
 - Con: deploying a snapshot of skills with the app needs a separate volume snapshot (acceptable).
+
+---
+
+## ADR-007: Tool access is explicit and root-bounded
+
+**Context.** A general-purpose agent with file, shell, and HTTP tools is useful locally but risky when left with ambient access to the whole host filesystem or network. The original minimal implementation trusted tool arguments directly.
+
+**Decision.** Constrain filesystem/edit/search tools to `TOOL_WORKSPACE_ROOTS`, resolve symlinks before access, run shell commands only when `ENABLE_SHELL_TOOL=true` from `SHELL_WORKING_DIR`, and block HTTP fetches to private/local IPs unless explicitly allowed. Domain allowlisting is available through `HTTP_FETCH_ALLOWED_HOSTS`.
+
+**Consequences.**
+- Pro: safer defaults for long-running and containerized deployments.
+- Pro: one shared policy avoids drift between fs, edit, and search tools.
+- Con: tests and advanced local workflows must explicitly add temporary or external work directories to `TOOL_WORKSPACE_ROOTS`.

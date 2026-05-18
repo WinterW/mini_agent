@@ -6,6 +6,7 @@ import textwrap
 
 import pytest
 
+from app.agent import Agent
 from app.skills.loader import SkillLoader, parse_skill_md
 from app.skills.registry import (
     SkillRegistry,
@@ -83,6 +84,20 @@ def test_registry_search_and_active(tmp_path):
     assert reg.last_loaded_summary()["name"] == "alpha"
 
 
+def test_agent_preloads_configured_skills(tmp_path):
+    _write_skill(tmp_path, "alpha", "alpha frontend design", body="Alpha body instructions.")
+    loader = SkillLoader()
+    reg = SkillRegistry(loader.load_from_paths([("local:t", tmp_path)]))
+
+    class Provider:
+        async def stream(self, messages, tools):
+            yield
+
+    agent = Agent(provider=Provider(), skill_registry=reg, skill_preload=["alpha"])
+    assert "PRELOADED SKILLS" in agent.messages[0].content
+    assert "Alpha body instructions." in agent.messages[0].content
+
+
 @pytest.mark.asyncio
 async def test_skill_tools_via_contextvar(tmp_path):
     _write_skill(tmp_path, "foo", "foo skill")
@@ -123,3 +138,29 @@ async def test_run_skill_script_requires_trust(tmp_path):
             await run_skill_script(skill="evil", script="go.sh")
     finally:
         reset_skill_registry(token)
+
+
+@pytest.mark.asyncio
+async def test_refresh_skills_updates_existing_runner_registry(monkeypatch, tmp_path):
+    import app.state as state
+    from app.config import get_settings
+
+    monkeypatch.setenv("SKILLS_PATHS", str(tmp_path))
+    monkeypatch.setenv("SKILLS_TRUSTED_PATHS", str(tmp_path))
+    get_settings.cache_clear()
+    monkeypatch.setattr(state, "_skill_registry", None)
+    monkeypatch.setattr(state, "_agent_runner", None)
+    monkeypatch.setattr(state, "_default_orchestrator", None)
+
+    _write_skill(tmp_path, "alpha", "alpha skill")
+    await state.init_skills()
+    runner = state.get_agent_runner()
+    assert runner.skill_registry is not None
+    assert runner.skill_registry.get("alpha") is not None
+
+    (tmp_path / "alpha" / "SKILL.md").unlink()
+    _write_skill(tmp_path, "beta", "beta skill")
+    await state.refresh_skills()
+
+    assert runner.skill_registry.get("alpha") is None
+    assert runner.skill_registry.get("beta") is not None

@@ -40,7 +40,7 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     PATH="/app/.venv/bin:$PATH"
 
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends tini curl \
+    && apt-get install -y --no-install-recommends tini curl git \
     && rm -rf /var/lib/apt/lists/* \
     && useradd -u 10001 -m -s /usr/sbin/nologin agent
 

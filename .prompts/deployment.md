@@ -50,7 +50,7 @@ docker compose up -d --build
 ### Image internals
 
 - Stage 1 (`builder`): `python:3.12-slim` + `uv` builds a venv from `pyproject.toml` and `uv.lock` (if present).
-- Stage 2 (`runtime`): `python:3.12-slim` + `tini` + `curl`, runs as non-root `agent` (uid 10001), exposes 8000.
+- Stage 2 (`runtime`): `python:3.12-slim` + `tini` + `curl` + `git`, runs as non-root `agent` (uid 10001), exposes 8000. `git` is present so `SKILLS_REPOS` works in containers.
 - `HEALTHCHECK` hits `/healthz` every 30s.
 - `tini` reaps zombies and forwards signals; `uvicorn` runs as PID 2.
 
@@ -61,6 +61,7 @@ docker compose up -d --build
 | `./skills:/app/skills:ro`                  | Project-local skill folder (read-only).         |
 | `${HOME}/.claude/skills:/skills-extra:ro`  | Mount Claude Code skill library directly.       |
 | `mini-agent-cache:/home/agent/.cache`      | Persistent cache for git/http skill sources.    |
+| `mini-agent-data:/app/data`                | Persistent file/sqlite memory data.             |
 | `ollama-data:/root/.ollama` (ollama only)  | Ollama's model store.                           |
 
 Skills are **never** baked into the image (see [decisions.md](decisions.md) ADR-006).
@@ -94,6 +95,9 @@ Disable response buffering and any minify/compress feature on this route.
 
 - [ ] Set a real `LLM_API_KEY` (or `ANTHROPIC_API_KEY`) — never commit secrets; mount via Docker secrets or env.
 - [ ] Tighten `SKILLS_TRUSTED_PATHS` to a curated set; do **not** include third-party paths blindly.
+- [ ] Set `TOOL_WORKSPACE_ROOTS` to only mounted work directories.
+- [ ] Prefer `ENABLE_SHELL_TOOL=false` unless shell execution is required.
+- [ ] Use `HTTP_FETCH_ALLOWED_HOSTS` for known-domain fetch workflows; keep `HTTP_FETCH_ALLOW_PRIVATE_IPS=false`.
 - [ ] Mount the secrets file read-only.
 - [ ] Reverse proxy with TLS termination.
 - [ ] Add resource limits (`mem_limit`, `cpus`) in `docker-compose.yml`.

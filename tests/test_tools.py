@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import pytest
 
-from app.tools import REGISTRY
+from app.config import get_settings
+from app.tools import REGISTRY, visible_specs
+from app.tools.http_fetch import _validate_url
 from app.tools.registry import ToolError, tool
 
 
@@ -67,3 +69,65 @@ async def test_fs_read_write(tmp_path):
     await REGISTRY.invoke("fs_write", {"path": str(p), "content": "hi"})
     out = await REGISTRY.invoke("fs_read", {"path": str(p)})
     assert "1|hi" in out
+
+
+@pytest.mark.asyncio
+async def test_fs_rejects_path_outside_workspace(monkeypatch, tmp_path):
+    monkeypatch.setenv("TOOL_WORKSPACE_ROOTS", str(tmp_path / "allowed"))
+    get_settings.cache_clear()
+    outside = tmp_path / "outside.txt"
+    outside.write_text("secret", encoding="utf-8")
+
+    with pytest.raises(ToolError, match="outside allowed workspace"):
+        await REGISTRY.invoke("fs_read", {"path": str(outside)})
+
+
+@pytest.mark.asyncio
+async def test_fs_rejects_symlink_escape(monkeypatch, tmp_path):
+    allowed = tmp_path / "allowed"
+    allowed.mkdir()
+    monkeypatch.setenv("TOOL_WORKSPACE_ROOTS", str(allowed))
+    get_settings.cache_clear()
+    outside = tmp_path / "outside.txt"
+    outside.write_text("secret", encoding="utf-8")
+    link = allowed / "link.txt"
+    link.symlink_to(outside)
+
+    from app.tools.policy import resolve_workspace_path
+
+    with pytest.raises(ToolError, match="outside allowed workspace"):
+        resolve_workspace_path(str(link), must_exist=True)
+
+
+@pytest.mark.asyncio
+async def test_shell_can_be_disabled(monkeypatch):
+    monkeypatch.setenv("ENABLE_SHELL_TOOL", "false")
+    get_settings.cache_clear()
+
+    assert "shell" not in {spec.name for spec in visible_specs()}
+    with pytest.raises(ToolError, match="disabled"):
+        await REGISTRY.invoke("shell", {"cmd": "echo no"})
+
+
+@pytest.mark.asyncio
+async def test_shell_uses_configured_working_dir(monkeypatch, tmp_path):
+    monkeypatch.setenv("SHELL_WORKING_DIR", str(tmp_path))
+    get_settings.cache_clear()
+
+    out = await REGISTRY.invoke("shell", {"cmd": "pwd", "timeout": 5})
+    assert str(tmp_path) in out
+
+
+@pytest.mark.asyncio
+async def test_http_fetch_rejects_private_hosts():
+    with pytest.raises(ToolError, match="private/local"):
+        await _validate_url("http://127.0.0.1:8000")
+
+
+@pytest.mark.asyncio
+async def test_http_fetch_host_allowlist(monkeypatch):
+    monkeypatch.setenv("HTTP_FETCH_ALLOWED_HOSTS", "example.com")
+    get_settings.cache_clear()
+
+    with pytest.raises(ToolError, match="host not allowed"):
+        await _validate_url("https://openai.com")

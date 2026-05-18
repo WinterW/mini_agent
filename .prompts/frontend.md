@@ -6,7 +6,7 @@ The entire UI is one file: [web/index.html](../web/index.html). No build step, n
 
 ```
 +---------------------------------------------+
-| header  [Mini Agent] [status] [settings]   |
+| header  [Mini Agent] [status] [stop/settings] |
 +---------------------------------------------+
 | thread (scrolling)        | drawer         |
 |  - user / assistant / tool|  - provider    |
@@ -24,6 +24,7 @@ The entire UI is one file: [web/index.html](../web/index.html). No build step, n
 let history = [];          // [{role, content, tool_calls?}]
 let abortController = null;
 let allSkills = [];        // populated from /api/skills
+let currentSessionId = ''; // optional server-side session
 ```
 
 `history` is sent verbatim with each request. The server treats the last `user` as the new turn. Assistant entries are appended once a turn finishes (on `done`).
@@ -72,12 +73,15 @@ Drives the optional fields of the `POST /api/chat` body:
 | Model override      | `model`          |
 | Max steps           | `max_steps`      |
 | System prompt       | `system_prompt`  |
+| Session selector    | `session_id`     |
 
 Empty values are sent as `null` so the server falls back to env defaults.
 
 ## Skills panel
 
 `GET /api/skills` populates `allSkills`. The filter input does in-place client-side substring search. The Refresh button POSTs to `/api/skills/refresh`. Trusted skills get a star.
+
+Skill names and descriptions are rendered with DOM text nodes, never user-controlled `innerHTML`. The Stop button aborts the in-flight fetch stream. The Sessions panel uses `/api/sessions` when memory is enabled and falls back to stateless mode when memory returns 503.
 
 ## Why no framework?
 

@@ -4,6 +4,8 @@ Newest first. One line per change: `YYYY-MM-DD - summary - touched: a, b, c`.
 
 ---
 
+- 2026-05-18 - complete env template with memory/session configuration defaults - touched: .env.example
+- 2026-05-18 - harden tools and runtime reliability: workspace-root tool policy, shell/http safety config, concurrent session persistence, in-place skill refresh, SQLite/summary compressor fixes, API validation, safer UI sessions, Docker memory/git support - touched: app/config.py, app/tools/**, app/runner.py, app/orchestrator.py, app/state.py, app/memory/**, app/api/**, web/index.html, Dockerfile, docker-compose.yml, tests/**, README.md, AGENT.md, .prompts/**
 - 2026-05-12 - project initialization: agent core, OpenAI-compat + Anthropic providers, fs/shell/http_fetch tools, FastAPI SSE API, single-file Web UI - touched: app/**, web/index.html, tests/**, pyproject.toml, .env.example
 - 2026-05-12 - SKILL.md ecosystem support: SkillSource (LocalDir/Git/Http), SkillLoader, SkillRegistry, list_skills/load_skill/run_skill_script tools, allowed-tools intersection, trust-domain enforcement - touched: app/skills/**, app/agent/core.py, app/state.py, .prompts/skills.md
 - 2026-05-12 - Docker deployment: multi-stage Dockerfile, docker-compose with optional ollama profile, /healthz endpoint - touched: Dockerfile, .dockerignore, docker-compose.yml, app/api/health.py, .prompts/deployment.md

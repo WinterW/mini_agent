@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import logging
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 from typing import TYPE_CHECKING, Any
 
 from .agent import Agent, Event, Message
@@ -34,6 +34,7 @@ class AgentRunner:
         max_steps: int = 10,
         tool_timeout: float = 60.0,
         skill_index_limit: int = 80,
+        skill_preload: list[str] | None = None,
     ) -> None:
         self.tool_registry = tool_registry
         self.skill_registry = skill_registry
@@ -42,6 +43,7 @@ class AgentRunner:
         self.max_steps = max_steps
         self.tool_timeout = tool_timeout
         self.skill_index_limit = skill_index_limit
+        self.skill_preload = skill_preload or []
         self._last_new_messages: list[dict[str, Any]] = []
 
     @property
@@ -58,6 +60,7 @@ class AgentRunner:
         model: str | None = None,
         max_steps: int | None = None,
         tool_names: set[str] | None = None,
+        on_new_messages: Callable[[list[dict[str, Any]]], None] | None = None,
     ) -> AsyncIterator[Event]:
         """Create an Agent with the given config and yield its events.
 
@@ -95,6 +98,7 @@ class AgentRunner:
             max_steps=max_steps or self.max_steps,
             tool_timeout=self.tool_timeout,
             skill_index_limit=self.skill_index_limit,
+            skill_preload=self.skill_preload,
             history=history,
         )
 
@@ -106,6 +110,7 @@ class AgentRunner:
                 yield ev
         finally:
             reset_skill_registry(token)
-            self._last_new_messages = [
-                m.to_dict() for m in agent.messages[input_count:]
-            ]
+            new_messages = [m.to_dict() for m in agent.messages[input_count:]]
+            self._last_new_messages = new_messages
+            if on_new_messages is not None:
+                on_new_messages(new_messages)

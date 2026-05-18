@@ -8,7 +8,7 @@
 ## Features
 
 - **Multi-provider, low coupling.** OpenAI, Anthropic, OpenAI-compatible (DeepSeek / Qwen / vLLM), and local Ollama — all behind a single 1-method `LLMProvider` protocol.
-- **Tool calling.** `shell`, `fs_read` / `fs_write` / `fs_list`, `str_replace` / `insert_lines` / `create_file`, `grep` / `find_files`, `http_fetch` ship built-in. Edit tools auto-verify code with lint. Adding a new tool is a single `@tool`-decorated function (auto JSON-Schema from type annotations).
+- **Tool calling.** `shell`, `fs_read` / `fs_write` / `fs_list`, `str_replace` / `insert_lines` / `create_file`, `grep` / `find_files`, `http_fetch` ship built-in. Filesystem tools are constrained by `TOOL_WORKSPACE_ROOTS`; `shell` and `http_fetch` have explicit safety switches. Edit tools auto-verify code with lint.
 - **Streaming end-to-end.** SSE from the model all the way to the browser, including token deltas, tool calls, and tool results.
 - **SKILL.md ecosystem.** Drop in any directory of `SKILL.md` files (Claude Code / Cursor / Codex compatible). Skills are listed in the system prompt and loaded on demand by the model. Trust domains and `allowed-tools` provide a sane safety floor.
 - **Session & Memory.** Optional tiered memory system: session persistence (InMemory/SQLite/File), long-term facts retrieval, context compression. Zero overhead when disabled. Extensible via Protocol.
@@ -134,7 +134,7 @@ Detailed map: [.prompts/architecture.md](.prompts/architecture.md).
 
 ```bash
 uv sync
-uv run pytest                # 56 tests, ~0.2s
+uv run pytest                # 76 tests, ~0.5s
 uv run ruff check app tests
 uv run uvicorn app.main:app --reload
 ```
@@ -168,6 +168,20 @@ curl -fsS http://localhost:8765/healthz
 | `/healthz`                  | GET    | Liveness probe                              |
 
 Full contract: [.prompts/api.md](.prompts/api.md).
+
+## Tool safety configuration
+
+By default, filesystem/edit/search tools can only access the current project root:
+
+```bash
+TOOL_WORKSPACE_ROOTS=.
+ENABLE_SHELL_TOOL=true
+SHELL_WORKING_DIR=.
+HTTP_FETCH_ALLOWED_HOSTS=
+HTTP_FETCH_ALLOW_PRIVATE_IPS=false
+```
+
+For production, prefer disabling `shell`, mounting only explicit working directories, and using `HTTP_FETCH_ALLOWED_HOSTS` when the agent should fetch from known domains only.
 
 ## Documentation
 

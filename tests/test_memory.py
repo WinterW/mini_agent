@@ -2,18 +2,16 @@
 
 from __future__ import annotations
 
-import tempfile
-
 import pytest
 
-from app.memory.compressor import TruncateCompressor
+from app.agent.messages import Event, Message
+from app.memory.compressor import SummaryCompressor, TruncateCompressor
 from app.memory.manager import MemoryManager
 from app.memory.models import MemoryEntry, Session
 from app.memory.retriever import KeywordRetriever
 from app.memory.stores.file_store import FileMemoryStore, FileSessionStore
 from app.memory.stores.memory_store import InMemoryMemoryStore, InMemorySessionStore
 from app.memory.stores.sqlite_store import SQLiteMemoryStore, SQLiteSessionStore
-
 
 # ── Models ───────────────────────────────────────────────────────────
 
@@ -123,6 +121,29 @@ class TestSQLiteStores:
         assert len(results) >= 1
         assert results[0].id == "m1"
 
+    async def test_fts_special_characters_do_not_break_search(self, memory_store):
+        await memory_store.add(MemoryEntry(id="m1", content="user likes C++ and Python"))
+        results = await memory_store.fts_search("C++ (Python)?", "default")
+        assert any(r.id == "m1" for r in results)
+
+    async def test_fts_updates_on_replace(self, memory_store):
+        await memory_store.add(MemoryEntry(id="m1", content="old topic"))
+        await memory_store.add(MemoryEntry(id="m1", content="new topic"))
+        old_results = await memory_store.fts_search("old", "default")
+        new_results = await memory_store.fts_search("new", "default")
+        assert [r.id for r in old_results] == []
+        assert [r.id for r in new_results] == ["m1"]
+
+    async def test_sqlite_concurrent_memory_ops(self, memory_store):
+        import asyncio
+
+        async def add_one(i: int):
+            await memory_store.add(MemoryEntry(id=f"m{i}", content=f"Python item {i}"))
+
+        await asyncio.gather(*(add_one(i) for i in range(20)))
+        results = await memory_store.fts_search("Python", "default", limit=20)
+        assert len(results) == 20
+
 
 # ── File Store ───────────────────────────────────────────────────────
 
@@ -214,6 +235,21 @@ class TestTruncateCompressor:
         assert len(kept) < len(msgs)
         assert summary != ""
         assert kept[0]["role"] == "system"
+
+
+class TestSummaryCompressor:
+    async def test_uses_message_objects_for_provider(self):
+        class Provider:
+            async def stream(self, messages, tools):
+                assert all(isinstance(m, Message) for m in messages)
+                yield Event("token", {"text": "short summary"})
+                yield Event("done", None)
+
+        comp = SummaryCompressor(Provider())
+        msgs = [{"role": "user", "content": f"message {i} " + "x" * 200} for i in range(10)]
+        kept, summary = await comp.compress(msgs, 50)
+        assert kept
+        assert summary == "short summary"
 
 
 # ── Manager ──────────────────────────────────────────────────────────
