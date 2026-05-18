@@ -95,3 +95,30 @@ Each ADR follows the **Context / Decision / Consequences** template.
 - Pro: safer defaults for long-running and containerized deployments.
 - Pro: one shared policy avoids drift between fs, edit, and search tools.
 - Con: tests and advanced local workflows must explicitly add temporary or external work directories to `TOOL_WORKSPACE_ROOTS`.
+
+---
+
+## ADR-008: Memory scope uses tenant/user/app/namespace
+
+**Context.** The memory system must support service-style concurrent users and personal-assistant use without coupling itself to the agent kernel. The previous `namespace`-only model was too weak for user isolation and app-specific memories.
+
+**Decision.** Scope sessions and memories by `tenant_id`, `user_id`, `app`, and `namespace`, each with a personal-assistant default. Stores filter all reads/deletes by scope and provide atomic message append for session writes.
+
+**Consequences.**
+- Pro: supports multi-tenant services, per-user data isolation, and app-specific memory for skills such as job recommendation or proposal optimization.
+- Pro: personal usage remains simple through defaults.
+- Con: public service APIs need scenario orchestrators to translate trusted business scope into memory calls.
+
+---
+
+## ADR-009: Public scenario APIs hide memory scope
+
+**Context.** Service clients are not trusted to choose tenant, app, namespace, or session policy. The memory layer must stay generic, but public APIs should expose only business-safe inputs.
+
+**Decision.** Split public orchestration by scenario. `/api/chat` is the personal assistant endpoint with fixed personal scope. Company-specific service routers live under `services/` and are mounted by `SERVICE_MODULES` so `app/main.py` and `app/state.py` stay generic. The zhaopin extension accepts only `user_id`, messages, and `new_session`, while `ZhaopinServiceOrchestrator` fixes `tenant_id=ok`, `app=zhaopin`, `namespace=default`, and resolves the user's current active session.
+
+**Consequences.**
+- Pro: public APIs cannot cross memory scope by passing forged tenant/app/namespace values.
+- Pro: personal assistant and service behavior can evolve independently.
+- Pro: company-specific services can be removed or moved out without touching generic app startup/state.
+- Con: each new business scenario needs a small API route and orchestrator facade.

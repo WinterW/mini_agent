@@ -33,7 +33,8 @@ Features:
 
 ### DefaultOrchestrator (`app/orchestrator.py`)
 
-Built-in orchestrator for personal assistant and general multi-turn chat.
+Generic building block for multi-turn chat. Public scenarios should wrap it
+instead of exposing all scope parameters to clients.
 
 Pipeline:
 1. Load session history (if `session_id` provided)
@@ -50,11 +51,21 @@ orch = DefaultOrchestrator(runner=runner, memory=memory_manager)
 async for event in orch.run(
     messages=[Message("user", "Hello")],
     session_id="abc123",
+    tenant_id="default",
+    user_id="default",
+    app="assistant",
     namespace="default",
     system_prompt="You are helpful.",
 ):
     ...
 ```
+
+### Scenario Orchestrators
+
+Scenario orchestrators fix trusted business scope server-side:
+
+- `app/orchestrators/PersonalAssistantOrchestrator`: backs `/api/chat`, uses `personal/personal/assistant/default`, and accepts optional `session_id`.
+- `services/zhaopin/ZhaopinServiceOrchestrator`: optional company-specific extension. When `SERVICE_MODULES=services.zhaopin.api:router` is set, it backs `/api/service/zhaopin/chat`, accepts only `user_id` and `new_session`, uses `ok/{user_id}/zhaopin/default`, and owns current-session creation/reuse.
 
 ## Adding a New Scenario
 
@@ -62,6 +73,9 @@ async for event in orch.run(
 2. Compose `AgentRunner` + `MemoryManager` + your business logic
 3. Implement `run()` with your scenario's pipeline
 4. Register an API endpoint that uses your orchestrator
+
+Non-generic services should live under `services/` and be mounted through
+`SERVICE_MODULES` so `app/main.py` and `app/state.py` remain generic.
 
 Example:
 
@@ -76,9 +90,21 @@ class MyOrchestrator:
         # 1. Fetch business data
         profile = await self.my_api.get_profile(user_id)
 
-        # 2. Load session + memories
-        session_id = f"my_{user_id}"
-        history, memory_block = await self.memory.load_context(session_id, query)
+        # 2. Resolve a server-owned current session + memories
+        session, created = await self.memory.get_or_create_current_session(
+            tenant_id="tenant-a",
+            user_id=user_id,
+            app="my_scenario",
+        )
+        yield Event("session", {"session_id": session.id, "created": created})
+
+        history, memory_block = await self.memory.load_context(
+            session.id,
+            query,
+            tenant_id="tenant-a",
+            user_id=user_id,
+            app="my_scenario",
+        )
 
         # 3. Build system prompt with business context
         sys_prompt = f"User profile: {profile}\n{memory_block}"
@@ -89,7 +115,13 @@ class MyOrchestrator:
             yield ev
 
         # 5. Save turn
-        await self.memory.save_turn(session_id, [...])
+        await self.memory.save_turn(
+            session.id,
+            [...],
+            tenant_id="tenant-a",
+            user_id=user_id,
+            app="my_scenario",
+        )
 ```
 
 ## State Management (`app/state.py`)
@@ -99,10 +131,13 @@ Global singletons managed by `state.py`:
 - `get_memory_manager()` — session + memory (None if disabled)
 - `get_agent_runner()` — shared runner instance
 - `get_default_orchestrator()` — DefaultOrchestrator instance
+- `get_personal_orchestrator()` — personal assistant scenario
 
 Initialization happens in `app/main.py` lifespan:
 1. `init_skills()` — discover skills
 2. `init_memory()` — create stores based on `MEMORY_BACKEND` config
+
+Optional service routers are included from `SERVICE_MODULES` at app import time.
 
 ## Why This Design
 

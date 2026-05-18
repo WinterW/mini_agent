@@ -68,12 +68,21 @@ Skills are **never** baked into the image (see [decisions.md](decisions.md) ADR-
 
 ## Reverse proxy & SSE
 
-`/api/chat` is an SSE stream — most reverse-proxy defaults break it.
+`/api/chat` and `/api/service/*/chat` are SSE streams — most reverse-proxy defaults break them.
 
 ### nginx
 
 ```nginx
 location /api/chat {
+    proxy_pass http://app:8000;
+    proxy_http_version 1.1;
+    proxy_buffering off;
+    proxy_cache off;
+    proxy_read_timeout 3600s;
+    proxy_set_header Connection "";
+}
+
+location /api/service/ {
     proxy_pass http://app:8000;
     proxy_http_version 1.1;
     proxy_buffering off;
@@ -104,7 +113,7 @@ Disable response buffering and any minify/compress feature on this route.
 - [ ] Optional: `read_only: true` on the app container, with `tmpfs:` for `/tmp` if needed.
 - [ ] Ship logs via `docker compose logs -f app` or a logging driver (fluentd / loki / cloudwatch).
 - [ ] Backup the `mini-agent-cache` and (if relevant) `ollama-data` volumes.
-- [ ] If exposing publicly: rate-limit `/api/chat` and `/api/skills/refresh` at the proxy.
+- [ ] If exposing publicly: rate-limit `/api/chat`, `/api/service/*/chat`, and `/api/skills/refresh` at the proxy.
 
 ## Health & readiness
 

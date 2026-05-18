@@ -40,6 +40,9 @@ class DefaultOrchestrator:
         *,
         session_id: str | None = None,
         namespace: str = "default",
+        tenant_id: str = "default",
+        user_id: str = "default",
+        app: str = "assistant",
         system_prompt: str = "",
         provider_name: str | None = None,
         model: str | None = None,
@@ -62,7 +65,12 @@ class DefaultOrchestrator:
                     break
 
             history_dicts, memory_block = await self.memory.load_context(
-                session_id, user_query, namespace,
+                session_id,
+                user_query,
+                namespace,
+                tenant_id=tenant_id,
+                user_id=user_id,
+                app=app,
             )
             history_msgs = [Message.from_dict(d) for d in history_dicts]
             full_messages = history_msgs + messages
@@ -85,5 +93,10 @@ class DefaultOrchestrator:
 
         if self.memory is not None and session_id:
             await self.memory.save_turn(
-                session_id, run_new_messages, namespace,
+                session_id,
+                run_new_messages,
+                namespace,
+                tenant_id=tenant_id,
+                user_id=user_id,
+                app=app,
             )

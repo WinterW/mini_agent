@@ -8,11 +8,11 @@ from typing import Any
 
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import StreamingResponse
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from ..agent.messages import Message
 from ..config import get_settings
-from ..state import get_default_orchestrator, get_skill_registry
+from ..state import get_personal_orchestrator, get_skill_registry
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
@@ -27,13 +27,14 @@ class MessageIn(BaseModel):
 
 
 class ChatRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     messages: list[MessageIn] = Field(..., min_length=1, max_length=200)
     provider: str | None = None
     model: str | None = Field(default=None, max_length=200)
     system_prompt: str | None = Field(default=None, max_length=20_000)
     max_steps: int | None = Field(default=None, ge=1, le=100)
     session_id: str | None = Field(default=None, max_length=128)
-    namespace: str = Field(default="default", min_length=1, max_length=128, pattern=r"^[\w.-]+$")
 
     @field_validator("provider")
     @classmethod
@@ -62,14 +63,13 @@ async def chat(req: ChatRequest, request: Request):
     """
     settings = get_settings()
     incoming = _incoming_messages(req)
-    orch = get_default_orchestrator()
+    orch = get_personal_orchestrator()
 
     async def gen():
         try:
             async for ev in orch.run(
                 messages=incoming,
                 session_id=req.session_id,
-                namespace=req.namespace,
                 system_prompt=req.system_prompt or settings.SYSTEM_PROMPT or "",
                 provider_name=req.provider,
                 model=req.model,

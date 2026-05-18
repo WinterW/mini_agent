@@ -17,20 +17,50 @@ from app.memory.stores.sqlite_store import SQLiteMemoryStore, SQLiteSessionStore
 
 class TestModels:
     def test_session_roundtrip(self):
-        s = Session(id="s1", namespace="test", title="hello")
+        s = Session(id="s1", tenant_id="t1", user_id="u1", app="job", namespace="test", title="hello")
         d = s.to_dict()
         s2 = Session.from_dict(d)
         assert s2.id == "s1"
+        assert s2.tenant_id == "t1"
+        assert s2.user_id == "u1"
+        assert s2.app == "job"
         assert s2.namespace == "test"
         assert s2.title == "hello"
 
     def test_memory_entry_roundtrip(self):
-        e = MemoryEntry(id="m1", content="Python is great", tags=["lang"])
+        e = MemoryEntry(
+            id="m1",
+            tenant_id="t1",
+            user_id="u1",
+            app="job",
+            content="Python is great",
+            tags=["lang"],
+            confidence=0.75,
+        )
         d = e.to_dict()
         e2 = MemoryEntry.from_dict(d)
         assert e2.id == "m1"
+        assert e2.tenant_id == "t1"
+        assert e2.user_id == "u1"
+        assert e2.app == "job"
         assert e2.content == "Python is great"
         assert e2.tags == ["lang"]
+        assert e2.confidence == 0.75
+
+    def test_legacy_dict_defaults(self):
+        s = Session.from_dict({"id": "s1", "namespace": "old", "updated_at": 123.0})
+        assert s.tenant_id == "default"
+        assert s.user_id == "default"
+        assert s.app == "assistant"
+        assert s.status == "active"
+        assert s.last_message_at == 123.0
+
+        e = MemoryEntry.from_dict({"id": "m1", "content": "legacy", "created_at": 456.0})
+        assert e.tenant_id == "default"
+        assert e.user_id == "default"
+        assert e.app == "assistant"
+        assert e.updated_at == 456.0
+        assert e.confidence == 1.0
 
 
 # ── InMemory Store ───────────────────────────────────────────────────
@@ -60,6 +90,20 @@ class TestInMemoryStores:
 
         assert await session_store.get("s1") is None
 
+    async def test_session_scope_isolation(self, session_store):
+        await session_store.save(Session(id="s1", tenant_id="t1", user_id="u1", app="job"))
+        await session_store.save(Session(id="s2", tenant_id="t1", user_id="u2", app="job"))
+
+        u1 = await session_store.get("s1", tenant_id="t1", user_id="u1", app="job")
+        u2 = await session_store.get("s2", tenant_id="t1", user_id="u2", app="job")
+        wrong_scope = await session_store.get("s1", tenant_id="t1", user_id="u2", app="job")
+
+        assert u1 is not None
+        assert u2 is not None
+        assert wrong_scope is None
+        assert u1.user_id == "u1"
+        assert u2.user_id == "u2"
+
     async def test_memory_crud(self, memory_store):
         e = MemoryEntry(id="m1", content="user likes Python", kind="preference", tags=["lang"])
         mid = await memory_store.add(e)
@@ -77,6 +121,16 @@ class TestInMemoryStores:
 
         await memory_store.delete("m1")
         assert await memory_store.get("m1") is None
+
+    async def test_memory_scope_isolation(self, memory_store):
+        await memory_store.add(MemoryEntry(id="shared", tenant_id="t1", user_id="u1", app="job", content="u1"))
+        await memory_store.add(MemoryEntry(id="shared2", tenant_id="t1", user_id="u2", app="job", content="u2"))
+
+        u1_entries = await memory_store.list_memories(tenant_id="t1", user_id="u1", app="job")
+        u2_entries = await memory_store.list_memories(tenant_id="t1", user_id="u2", app="job")
+
+        assert [e.content for e in u1_entries] == ["u1"]
+        assert [e.content for e in u2_entries] == ["u2"]
 
 
 # ── SQLite Store ─────────────────────────────────────────────────────
@@ -143,6 +197,14 @@ class TestSQLiteStores:
         await asyncio.gather(*(add_one(i) for i in range(20)))
         results = await memory_store.fts_search("Python", "default", limit=20)
         assert len(results) == 20
+
+    async def test_sqlite_fts_scope_isolation(self, memory_store):
+        await memory_store.add(MemoryEntry(id="m1", tenant_id="t1", user_id="u1", app="job", content="Python"))
+        await memory_store.add(MemoryEntry(id="m2", tenant_id="t1", user_id="u2", app="job", content="Python"))
+
+        results = await memory_store.fts_search("Python", tenant_id="t1", user_id="u1", app="job")
+
+        assert [r.id for r in results] == ["m1"]
 
 
 # ── File Store ───────────────────────────────────────────────────────
@@ -270,7 +332,7 @@ class TestMemoryManager:
         assert s.namespace == "test"
         assert s.title == "My Chat"
 
-        loaded = await manager.sessions.get(s.id)
+        loaded = await manager.sessions.get(s.id, namespace="test")
         assert loaded is not None
 
     async def test_save_and_load(self, manager):
@@ -302,3 +364,27 @@ class TestMemoryManager:
         await manager.add_memory(entry)
         results = await manager.search_memories("dark mode")
         assert len(results) >= 0
+
+    async def test_concurrent_save_turn_same_session_keeps_all_messages(self):
+        import asyncio
+
+        manager = MemoryManager(
+            sessions=InMemorySessionStore(),
+            memories=InMemoryMemoryStore(),
+            retriever=KeywordRetriever(InMemoryMemoryStore()),
+            compressor=None,
+        )
+
+        async def save_one(i: int):
+            await manager.save_turn(
+                "s1",
+                [{"role": "user", "content": f"m{i}"}],
+                tenant_id="t1",
+                user_id="u1",
+                app="job",
+            )
+
+        await asyncio.gather(*(save_one(i) for i in range(20)))
+        session = await manager.sessions.get("s1", tenant_id="t1", user_id="u1", app="job")
+        assert session is not None
+        assert len(session.messages) == 20

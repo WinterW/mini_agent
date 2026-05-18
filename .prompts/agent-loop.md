@@ -23,6 +23,7 @@ stateDiagram-v2
 
 | Type                     | Payload                                            |
 |--------------------------|----------------------------------------------------|
+| `session`                | session metadata emitted by scenario orchestrators |
 | `step`                   | `{"index": int}`                                   |
 | `token`                  | `{"text": str}`                                    |
 | `tool_call`              | `{"id", "name", "arguments"}`                      |

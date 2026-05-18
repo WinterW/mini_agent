@@ -4,6 +4,7 @@ Manages lifecycle for:
 - SkillRegistry (skill discovery)
 - MemoryManager (session + memory system, optional)
 - DefaultOrchestrator (built-in orchestration)
+- PersonalAssistantOrchestrator (built-in web scenario)
 - AgentRunner (core agent execution)
 """
 
@@ -15,6 +16,7 @@ from .config import get_settings
 from .memory import MemoryManager, TruncateCompressor
 from .memory.retriever import KeywordRetriever, SQLiteFTSRetriever
 from .orchestrator import DefaultOrchestrator
+from .orchestrators import PersonalAssistantOrchestrator
 from .runner import AgentRunner
 from .skills.loader import SkillLoader
 from .skills.registry import SkillRegistry
@@ -25,6 +27,7 @@ logger = logging.getLogger(__name__)
 _skill_registry: SkillRegistry | None = None
 _memory_manager: MemoryManager | None = None
 _default_orchestrator: DefaultOrchestrator | None = None
+_personal_orchestrator: PersonalAssistantOrchestrator | None = None
 _agent_runner: AgentRunner | None = None
 
 
@@ -77,12 +80,14 @@ def get_memory_manager() -> MemoryManager | None:
 
 def init_memory() -> MemoryManager | None:
     """Initialize the memory system based on config. Returns None if disabled."""
-    global _memory_manager
+    global _memory_manager, _default_orchestrator, _personal_orchestrator
     settings = get_settings()
 
     if not settings.MEMORY_BACKEND:
         logger.info("memory system disabled (MEMORY_BACKEND is empty)")
         _memory_manager = None
+        _default_orchestrator = None
+        _personal_orchestrator = None
         return None
 
     from .memory.stores import create_stores
@@ -112,6 +117,8 @@ def init_memory() -> MemoryManager | None:
         max_context_messages=settings.MEMORY_MAX_CONTEXT_MESSAGES,
     )
     logger.info("memory system initialized: backend=%s", settings.MEMORY_BACKEND)
+    _default_orchestrator = None
+    _personal_orchestrator = None
     return _memory_manager
 
 
@@ -141,3 +148,13 @@ def get_default_orchestrator() -> DefaultOrchestrator:
             memory=get_memory_manager(),
         )
     return _default_orchestrator
+
+
+def get_personal_orchestrator() -> PersonalAssistantOrchestrator:
+    global _personal_orchestrator
+    if _personal_orchestrator is None:
+        _personal_orchestrator = PersonalAssistantOrchestrator(
+            runner=get_agent_runner(),
+            memory=get_memory_manager(),
+        )
+    return _personal_orchestrator

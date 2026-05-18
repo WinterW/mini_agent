@@ -5,7 +5,10 @@
 ```mermaid
 flowchart LR
     UI["Web UI<br/>web/index.html"] -->|"POST /api/chat (SSE)"| API[FastAPI app]
-    API --> Agent[Agent loop]
+    Service["Optional service client"] -->|"POST /api/service/*/chat (SSE)"| API
+    API --> Orch["Scenario orchestrator"]
+    Orch --> Memory["MemoryManager<br/>sessions / memories"]
+    Orch --> Agent[Agent loop]
     Agent -->|"stream(messages, tools)"| Provider["LLMProvider protocol"]
     Provider --> OAI[OpenAICompatProvider]
     Provider --> ANT[AnthropicProvider]
@@ -25,11 +28,14 @@ flowchart LR
 
 ```
 api/        --> agent/, providers/, tools/, skills/, state.py
+orchestrators/ --> runner.py, orchestrator.py, memory/, agent/messages.py
+services/   --> app public APIs only (optional extensions)
 agent/      --> tools/, agent/messages.py, agent/prompts.py
 providers/  --> agent/messages.py, openai/anthropic SDKs
 tools/      --> (nothing internal)
 skills/     --> tools/registry, skills/* internal
-state.py    --> config, skills/*
+memory/     --> (no agent/tools/providers imports)
+state.py    --> config, skills/*, memory/, runner.py, orchestrators/
 ```
 
 `agent/` MUST NOT import vendor SDKs. `providers/` is the only place those imports live.
@@ -40,11 +46,15 @@ state.py    --> config, skills/*
 sequenceDiagram
     participant UI
     participant API
+    participant Orchestrator
+    participant Memory
     participant Agent
     participant Provider
     participant Tool
     UI->>API: POST /api/chat {messages}
-    API->>Agent: run(last_user)
+    API->>Orchestrator: run(last_user)
+    Orchestrator->>Memory: load scoped session + memories
+    Orchestrator->>Agent: run(messages)
     loop until done or max_steps
         Agent->>Provider: stream(messages, tool_schemas)
         Provider-->>Agent: token / tool_call events
@@ -58,6 +68,7 @@ sequenceDiagram
             Agent-->>API: SSE done
         end
     end
+    Orchestrator->>Memory: append new messages
 ```
 
 ## Why these splits
@@ -67,5 +78,7 @@ sequenceDiagram
 - **Skills tools are regular tools**: `load_skill` is just another `@tool`. The model decides when to call it. The Agent observes the call by name to emit audit events.
 - **Process-global SkillRegistry via ContextVar**: the Agent binds the registry per run so the global `@tool` functions can read it without dependency injection plumbing through every tool signature.
 - **Tool policy is shared**: filesystem, edit, and search tools resolve paths through one workspace-root policy; shell and HTTP fetch read explicit config switches before executing.
+- **Scenario orchestrators own business scope**: public APIs do not accept memory scope from untrusted clients. Each scenario fixes tenant/app/namespace and session policy before calling `MemoryManager`.
+- **Company services are optional extensions**: non-generic services live under `services/` and are mounted by `SERVICE_MODULES`, so `app/main.py` and `app/state.py` do not import business-specific modules.
 
 For specifics on each box see the topical docs in `.prompts/`.

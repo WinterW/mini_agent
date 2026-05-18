@@ -10,8 +10,20 @@ from app.agent.messages import Event, Message
 from app.memory.manager import MemoryManager
 from app.memory.stores.memory_store import InMemoryMemoryStore, InMemorySessionStore
 from app.orchestrator import DefaultOrchestrator
+from app.orchestrators.personal import (
+    PERSONAL_APP,
+    PERSONAL_TENANT,
+    PERSONAL_USER,
+    PersonalAssistantOrchestrator,
+)
 from app.runner import AgentRunner
 from app.tools.registry import ToolRegistry
+from services.zhaopin.orchestrator import (
+    ZHAOPIN_APP,
+    ZHAOPIN_NAMESPACE,
+    ZHAOPIN_TENANT,
+    ZhaopinServiceOrchestrator,
+)
 
 
 class ScriptedProvider:
@@ -243,3 +255,158 @@ class TestDefaultOrchestrator:
         assert s2 is not None
         assert [m["content"] for m in s1.messages if m["role"] == "assistant"] == ["reply:one"]
         assert [m["content"] for m in s2.messages if m["role"] == "assistant"] == ["reply:two"]
+
+    async def test_memory_scope_passed_through_orchestrator(self):
+        session_store = InMemorySessionStore()
+        memory_store = InMemoryMemoryStore()
+        manager = MemoryManager(sessions=session_store, memories=memory_store)
+        runner = AgentRunner(tool_registry=ToolRegistry(), max_steps=5)
+        orch = DefaultOrchestrator(runner=runner, memory=manager)
+
+        provider = ScriptedProvider([
+            Event("token", {"text": "scoped"}),
+            Event("done", None),
+        ])
+
+        with patch("app.runner.get_provider", return_value=provider):
+            async for _ in orch.run(
+                messages=[Message("user", "hello")],
+                session_id="s1",
+                tenant_id="tenant-a",
+                user_id="user-a",
+                app="job_recommendation",
+                namespace="project-a",
+            ):
+                pass
+
+        scoped = await session_store.get(
+            "s1",
+            tenant_id="tenant-a",
+            user_id="user-a",
+            app="job_recommendation",
+            namespace="project-a",
+        )
+        default_scope = await session_store.get("s1")
+        assert scoped is not None
+        assert default_scope is None
+
+
+class TestScenarioOrchestrators:
+    async def test_personal_assistant_uses_fixed_scope(self):
+        session_store = InMemorySessionStore()
+        manager = MemoryManager(sessions=session_store, memories=InMemoryMemoryStore())
+        runner = AgentRunner(tool_registry=ToolRegistry(), max_steps=5)
+        orch = PersonalAssistantOrchestrator(runner=runner, memory=manager)
+
+        provider = ScriptedProvider([
+            Event("token", {"text": "personal"}),
+            Event("done", None),
+        ])
+
+        with patch("app.runner.get_provider", return_value=provider):
+            async for _ in orch.run(
+                messages=[Message("user", "hello")],
+                session_id="personal-session",
+            ):
+                pass
+
+        scoped = await session_store.get(
+            "personal-session",
+            tenant_id=PERSONAL_TENANT,
+            user_id=PERSONAL_USER,
+            app=PERSONAL_APP,
+        )
+        default_scope = await session_store.get("personal-session")
+        assert scoped is not None
+        assert default_scope is None
+
+    async def test_zhaopin_reuses_current_session_for_user(self):
+        session_store = InMemorySessionStore()
+        manager = MemoryManager(sessions=session_store, memories=InMemoryMemoryStore())
+        runner = AgentRunner(tool_registry=ToolRegistry(), max_steps=5)
+        orch = ZhaopinServiceOrchestrator(runner=runner, memory=manager)
+
+        class EchoProvider:
+            model = "test-model"
+
+            async def stream(self, messages, tools):
+                user = next(m.content for m in reversed(messages) if m.role == "user")
+                yield Event("token", {"text": f"reply:{user}"})
+                yield Event("done", None)
+
+        async def run_once(text: str):
+            events = []
+            with patch("app.runner.get_provider", return_value=EchoProvider()):
+                async for event in orch.run([Message("user", text)], user_id="u1"):
+                    events.append(event)
+            return events
+
+        first = await run_once("one")
+        second = await run_once("two")
+
+        first_session = first[0].data["session_id"]
+        second_session = second[0].data["session_id"]
+        assert first[0].type == "session"
+        assert first[0].data["created"] is True
+        assert second[0].data["created"] is False
+        assert second_session == first_session
+
+        session = await session_store.get(
+            first_session,
+            tenant_id=ZHAOPIN_TENANT,
+            user_id="u1",
+            app=ZHAOPIN_APP,
+            namespace=ZHAOPIN_NAMESPACE,
+        )
+        assert session is not None
+        assert [m["content"] for m in session.messages if m["role"] == "user"] == ["one", "two"]
+
+    async def test_zhaopin_new_session_archives_previous_and_does_not_replay_raw_history(self):
+        session_store = InMemorySessionStore()
+        manager = MemoryManager(sessions=session_store, memories=InMemoryMemoryStore())
+        runner = AgentRunner(tool_registry=ToolRegistry(), max_steps=5)
+        orch = ZhaopinServiceOrchestrator(runner=runner, memory=manager)
+        observed_user_messages: list[list[str]] = []
+
+        class CapturingProvider:
+            model = "test-model"
+
+            async def stream(self, messages, tools):
+                observed_user_messages.append([m.content for m in messages if m.role == "user"])
+                yield Event("token", {"text": "ok"})
+                yield Event("done", None)
+
+        async def run_once(text: str, *, new_session: bool = False):
+            events = []
+            with patch("app.runner.get_provider", return_value=CapturingProvider()):
+                async for event in orch.run(
+                    [Message("user", text)],
+                    user_id="u1",
+                    new_session=new_session,
+                ):
+                    events.append(event)
+            return events
+
+        first = await run_once("old")
+        second = await run_once("new", new_session=True)
+
+        assert first[0].data["session_id"] != second[0].data["session_id"]
+        assert second[0].data["created"] is True
+        assert observed_user_messages == [["old"], ["new"]]
+
+        active = await session_store.list_sessions(
+            ZHAOPIN_NAMESPACE,
+            tenant_id=ZHAOPIN_TENANT,
+            user_id="u1",
+            app=ZHAOPIN_APP,
+            status="active",
+        )
+        archived = await session_store.list_sessions(
+            ZHAOPIN_NAMESPACE,
+            tenant_id=ZHAOPIN_TENANT,
+            user_id="u1",
+            app=ZHAOPIN_APP,
+            status="archived",
+        )
+        assert [s.id for s in active] == [second[0].data["session_id"]]
+        assert [s.id for s in archived] == [first[0].data["session_id"]]

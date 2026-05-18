@@ -43,6 +43,8 @@ class Settings(BaseSettings):
     MEMORY_MAX_CONTEXT_MESSAGES: int = 50
     MEMORY_COMPRESSOR: str = "truncate"
 
+    SERVICE_MODULES: str = ""
+
     HOST: str = "0.0.0.0"
     PORT: int = 8000
 
@@ -73,6 +75,10 @@ class Settings(BaseSettings):
     @property
     def http_fetch_allowed_hosts(self) -> set[str]:
         return {s.strip().lower() for s in self.HTTP_FETCH_ALLOWED_HOSTS.split(",") if s.strip()}
+
+    @property
+    def service_modules(self) -> list[str]:
+        return [s.strip() for s in self.SERVICE_MODULES.split(",") if s.strip()]
 
 
 def _parse_paths(value: str) -> list[Path]:

@@ -5,6 +5,7 @@ Wires up:
 - ``/api/sessions``, ``/api/memories`` (REST)
 - ``/api/skills``, ``/api/skills/refresh``
 - ``/api/tools``
+- optional service routers declared by ``SERVICE_MODULES``
 - ``/healthz``
 - Static UI mounted at ``/``.
 """
@@ -20,6 +21,7 @@ from fastapi.staticfiles import StaticFiles
 
 from . import skills, tools  # noqa: F401  (register tools; load skills package)
 from .api import chat, health, sessions
+from .extensions import include_service_modules
 from .state import init_memory, init_skills
 
 logging.basicConfig(
@@ -48,6 +50,7 @@ app = FastAPI(
 app.include_router(health.router)
 app.include_router(chat.router)
 app.include_router(sessions.router)
+include_service_modules(app)
 
 WEB_DIR = Path(__file__).resolve().parent.parent / "web"
 if WEB_DIR.is_dir():

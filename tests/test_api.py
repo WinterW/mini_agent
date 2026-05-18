@@ -2,8 +2,14 @@ from __future__ import annotations
 
 from fastapi.testclient import TestClient
 
+from app.agent.messages import Event
+from app.api import chat, health, sessions
 from app.api.chat import ChatRequest, _incoming_messages
+from app.extensions import include_service_modules
 from app.main import app
+from app.memory.manager import MemoryManager
+from app.memory.models import MemoryEntry
+from app.memory.stores.memory_store import InMemoryMemoryStore, InMemorySessionStore
 
 
 def test_chat_rejects_invalid_max_steps():
@@ -11,6 +17,18 @@ def test_chat_rejects_invalid_max_steps():
     resp = client.post(
         "/api/chat",
         json={"messages": [{"role": "user", "content": "hi"}], "max_steps": 0},
+    )
+    assert resp.status_code == 422
+
+
+def test_personal_chat_rejects_client_scope_override():
+    client = TestClient(app)
+    resp = client.post(
+        "/api/chat",
+        json={
+            "messages": [{"role": "user", "content": "hi"}],
+            "tenant_id": "evil",
+        },
     )
     assert resp.status_code == 422
 
@@ -38,3 +56,133 @@ def test_session_chat_uses_only_latest_user_message():
     assert len(incoming) == 1
     assert incoming[0].role == "user"
     assert incoming[0].content == "new"
+
+
+def test_session_api_scope_filters(monkeypatch):
+    manager = MemoryManager(sessions=InMemorySessionStore(), memories=InMemoryMemoryStore())
+
+    async def setup():
+        await manager.create_session(tenant_id="t1", user_id="u1", app="job", title="u1")
+        await manager.create_session(tenant_id="t1", user_id="u2", app="job", title="u2")
+
+    import asyncio
+
+    asyncio.run(setup())
+    monkeypatch.setattr("app.api.sessions.get_memory_manager", lambda: manager)
+
+    client = TestClient(app)
+    resp = client.get("/api/sessions?tenant_id=t1&user_id=u1&app=job")
+
+    assert resp.status_code == 200
+    sessions = resp.json()["sessions"]
+    assert len(sessions) == 1
+    assert sessions[0]["user_id"] == "u1"
+
+
+def test_memory_api_scope_filters(monkeypatch):
+    manager = MemoryManager(sessions=InMemorySessionStore(), memories=InMemoryMemoryStore())
+
+    async def setup():
+        await manager.add_memory(
+            MemoryEntry(tenant_id="t1", user_id="u1", app="job", content="Python")
+        )
+        await manager.add_memory(
+            MemoryEntry(tenant_id="t1", user_id="u2", app="job", content="Python")
+        )
+
+    import asyncio
+
+    asyncio.run(setup())
+    monkeypatch.setattr("app.api.sessions.get_memory_manager", lambda: manager)
+
+    client = TestClient(app)
+    resp = client.get("/api/memories?tenant_id=t1&user_id=u1&app=job")
+
+    assert resp.status_code == 200
+    memories = resp.json()["memories"]
+    assert len(memories) == 1
+    assert memories[0]["user_id"] == "u1"
+
+
+def test_zhaopin_service_rejects_client_scope_override(monkeypatch):
+    monkeypatch.setattr("services.zhaopin.api.get_memory_manager", lambda: object())
+    client = TestClient(_app_with_zhaopin_service())
+    resp = client.post(
+        "/api/service/zhaopin/chat",
+        json={
+            "user_id": "u1",
+            "tenant_id": "evil",
+            "messages": [{"role": "user", "content": "hi"}],
+        },
+    )
+    assert resp.status_code == 422
+
+
+def test_company_service_not_mounted_by_default():
+    assert not any(
+        getattr(route, "path", None) == "/api/service/zhaopin/chat"
+        for route in app.routes
+    )
+
+
+def test_zhaopin_service_streams_session_event(monkeypatch):
+    class FakeOrchestrator:
+        async def run(self, messages, *, user_id, new_session=False, system_prompt=""):
+            assert user_id == "u1"
+            assert new_session is False
+            assert [m.content for m in messages] == ["new"]
+            yield Event(
+                "session",
+                {
+                    "session_id": "s1",
+                    "tenant_id": "ok",
+                    "user_id": "u1",
+                    "app": "zhaopin",
+                    "namespace": "default",
+                    "created": True,
+                },
+            )
+            yield Event("done", None)
+
+    monkeypatch.setattr("services.zhaopin.api.get_memory_manager", lambda: object())
+    monkeypatch.setattr(
+        "services.zhaopin.api.get_zhaopin_service_orchestrator",
+        lambda: FakeOrchestrator(),
+    )
+
+    client = TestClient(_app_with_zhaopin_service())
+    resp = client.post(
+        "/api/service/zhaopin/chat",
+        json={
+            "user_id": "u1",
+            "messages": [
+                {"role": "user", "content": "old"},
+                {"role": "assistant", "content": "old reply"},
+                {"role": "user", "content": "new"},
+            ],
+        },
+    )
+
+    assert resp.status_code == 200
+    assert "event: session" in resp.text
+    assert '"session_id": "s1"' in resp.text
+
+
+def test_service_extension_loader_mounts_router():
+    client = TestClient(_app_with_zhaopin_service())
+    resp = client.post(
+        "/api/service/zhaopin/chat",
+        json={"user_id": "u1", "messages": [{"role": "user", "content": "hi"}]},
+    )
+    assert resp.status_code == 503
+
+
+def _app_with_zhaopin_service():
+    from fastapi import FastAPI
+
+    test_app = FastAPI()
+    test_app.include_router(health.router)
+    test_app.include_router(chat.router)
+    test_app.include_router(sessions.router)
+    include_service_modules(test_app, ["services.zhaopin.api:router"])
+    return test_app

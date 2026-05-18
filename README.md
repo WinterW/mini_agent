@@ -12,7 +12,7 @@
 - **Streaming end-to-end.** SSE from the model all the way to the browser, including token deltas, tool calls, and tool results.
 - **SKILL.md ecosystem.** Drop in any directory of `SKILL.md` files (Claude Code / Cursor / Codex compatible). Skills are listed in the system prompt and loaded on demand by the model. Trust domains and `allowed-tools` provide a sane safety floor.
 - **Session & Memory.** Optional tiered memory system: session persistence (InMemory/SQLite/File), long-term facts retrieval, context compression. Zero overhead when disabled. Extensible via Protocol.
-- **Orchestration layer.** `AgentRunner` + per-scenario `Orchestrator` pattern. Built-in `DefaultOrchestrator` for personal assistant use; add new scenarios by writing a new class — no core changes.
+- **Orchestration layer.** `AgentRunner` + per-scenario `Orchestrator` pattern. Personal assistant owns memory scope server-side; company-specific services can be mounted as optional modules — no core changes.
 - **One-file UI.** `web/index.html` — no build, no framework, ~330 lines.
 - **Docker-first deployment.** Multi-stage `python:3.12-slim` image, `docker compose up -d --build`, optional `--profile ollama` for a self-contained stack.
 
@@ -120,10 +120,12 @@ app/
   memory/         # session management, long-term memory, compression (independent package)
   api/            # FastAPI routes (SSE chat, sessions/memories, health, skills, tools)
   runner.py       # AgentRunner building block (stateless)
-  orchestrator.py # DefaultOrchestrator (combines Runner + Memory)
+  orchestrator.py # DefaultOrchestrator building block (combines Runner + Memory)
+  orchestrators/  # built-in scenario orchestrators
   main.py         # FastAPI app with lifespan + static UI mount
+services/         # optional company/service extensions, loaded by SERVICE_MODULES
 web/index.html    # single-file Web UI
-tests/            # pytest + pytest-asyncio (56 tests)
+tests/            # pytest + pytest-asyncio (94 tests)
 .prompts/         # topical docs (architecture, providers, tools, skills, memory, ...)
 AGENT.md          # progressive-disclosure entry for coding agents
 ```
@@ -134,8 +136,8 @@ Detailed map: [.prompts/architecture.md](.prompts/architecture.md).
 
 ```bash
 uv sync
-uv run pytest                # 76 tests, ~0.5s
-uv run ruff check app tests
+uv run pytest                # 94 tests, ~0.5s
+uv run ruff check app tests services
 uv run uvicorn app.main:app --reload
 ```
 
@@ -152,7 +154,7 @@ curl -fsS http://localhost:8765/healthz
 | Route                       | Method | Purpose                                     |
 |-----------------------------|--------|---------------------------------------------|
 | `/`                         | GET    | Web UI                                      |
-| `/api/chat`                 | POST   | SSE chat stream (supports `session_id`)     |
+| `/api/chat`                 | POST   | Personal assistant SSE stream               |
 | `/api/sessions`             | GET    | List sessions                               |
 | `/api/sessions`             | POST   | Create session                              |
 | `/api/sessions/{id}`        | GET    | Get session details                         |
@@ -168,6 +170,10 @@ curl -fsS http://localhost:8765/healthz
 | `/healthz`                  | GET    | Liveness probe                              |
 
 Full contract: [.prompts/api.md](.prompts/api.md).
+
+Memory-backed session and memory routes are scoped by `tenant_id`, `user_id`, `app`, and `namespace`. Public scenario APIs do not expose those scope fields; each orchestrator fixes them server-side.
+
+Optional service routers are loaded from `SERVICE_MODULES` in `module:attribute` format. For example, `SERVICE_MODULES=services.zhaopin.api:router` mounts `/api/service/zhaopin/chat` without importing that company-specific service from `app/main.py` or `app/state.py`.
 
 ## Tool safety configuration
 

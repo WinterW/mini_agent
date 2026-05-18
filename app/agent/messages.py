@@ -12,6 +12,7 @@ from typing import Any, Literal
 
 Role = Literal["system", "user", "assistant", "tool"]
 EventType = Literal[
+    "session",
     "token",
     "tool_call",
     "tool_result",
@@ -80,6 +81,7 @@ class Event:
     """A streaming event emitted by the agent loop.
 
     Types:
+        session               - session metadata for an orchestrated run
         token                 - text delta from the assistant
         tool_call             - the model wants to invoke a tool (full ToolCall)
         tool_result           - a tool finished executing

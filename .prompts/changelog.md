@@ -4,6 +4,9 @@ Newest first. One line per change: `YYYY-MM-DD - summary - touched: a, b, c`.
 
 ---
 
+- 2026-05-18 - move zhaopin service to optional SERVICE_MODULES extension so main/state remain generic - touched: app/extensions.py, app/config.py, app/main.py, app/state.py, services/zhaopin/**, tests/test_api.py, tests/test_orchestrator.py, README.md, AGENT.md, .env.example, .prompts/**
+- 2026-05-18 - split personal assistant and zhaopin service orchestration with server-owned memory scope and current-session policy - touched: app/orchestrators/**, app/api/chat.py, app/api/service_zhaopin.py, app/memory/manager.py, tests/test_orchestrator.py, tests/test_api.py, README.md, AGENT.md, .prompts/**
+- 2026-05-18 - upgrade memory isolation to tenant/user/app/namespace with scoped APIs and atomic session append - touched: app/memory/**, app/api/chat.py, app/api/sessions.py, app/orchestrator.py, tests/test_memory.py, tests/test_orchestrator.py, tests/test_api.py, README.md, AGENT.md, .prompts/**
 - 2026-05-18 - complete env template with memory/session configuration defaults - touched: .env.example
 - 2026-05-18 - harden tools and runtime reliability: workspace-root tool policy, shell/http safety config, concurrent session persistence, in-place skill refresh, SQLite/summary compressor fixes, API validation, safer UI sessions, Docker memory/git support - touched: app/config.py, app/tools/**, app/runner.py, app/orchestrator.py, app/state.py, app/memory/**, app/api/**, web/index.html, Dockerfile, docker-compose.yml, tests/**, README.md, AGENT.md, .prompts/**
 - 2026-05-12 - project initialization: agent core, OpenAI-compat + Anthropic providers, fs/shell/http_fetch tools, FastAPI SSE API, single-file Web UI - touched: app/**, web/index.html, tests/**, pyproject.toml, .env.example

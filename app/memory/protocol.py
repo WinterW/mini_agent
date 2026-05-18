@@ -19,10 +19,46 @@ from .models import MemoryEntry, Session
 class SessionStore(Protocol):
     """Persist and retrieve conversation sessions."""
 
-    async def get(self, session_id: str) -> Session | None: ...
+    async def get(
+        self,
+        session_id: str,
+        *,
+        tenant_id: str = "default",
+        user_id: str = "default",
+        app: str = "assistant",
+        namespace: str = "default",
+    ) -> Session | None: ...
     async def save(self, session: Session) -> None: ...
-    async def list_sessions(self, namespace: str = "default", limit: int = 50) -> list[Session]: ...
-    async def delete(self, session_id: str) -> bool: ...
+    async def append_messages(
+        self,
+        session_id: str,
+        messages: list[dict[str, Any]],
+        *,
+        tenant_id: str = "default",
+        user_id: str = "default",
+        app: str = "assistant",
+        namespace: str = "default",
+        title: str = "",
+    ) -> Session: ...
+    async def list_sessions(
+        self,
+        namespace: str = "default",
+        limit: int = 50,
+        *,
+        tenant_id: str = "default",
+        user_id: str = "default",
+        app: str = "assistant",
+        status: str | None = "active",
+    ) -> list[Session]: ...
+    async def delete(
+        self,
+        session_id: str,
+        *,
+        tenant_id: str = "default",
+        user_id: str = "default",
+        app: str = "assistant",
+        namespace: str = "default",
+    ) -> bool: ...
 
 
 @runtime_checkable
@@ -30,14 +66,34 @@ class MemoryStore(Protocol):
     """Persist and retrieve long-term memory entries."""
 
     async def add(self, entry: MemoryEntry) -> str: ...
-    async def get(self, memory_id: str) -> MemoryEntry | None: ...
-    async def delete(self, memory_id: str) -> bool: ...
+    async def get(
+        self,
+        memory_id: str,
+        *,
+        tenant_id: str = "default",
+        user_id: str = "default",
+        app: str = "assistant",
+        namespace: str = "default",
+    ) -> MemoryEntry | None: ...
+    async def delete(
+        self,
+        memory_id: str,
+        *,
+        tenant_id: str = "default",
+        user_id: str = "default",
+        app: str = "assistant",
+        namespace: str = "default",
+    ) -> bool: ...
     async def list_memories(
         self,
         namespace: str = "default",
         kind: str | None = None,
         tags: list[str] | None = None,
         limit: int = 50,
+        *,
+        tenant_id: str = "default",
+        user_id: str = "default",
+        app: str = "assistant",
     ) -> list[MemoryEntry]: ...
 
 
@@ -46,7 +102,14 @@ class Retriever(Protocol):
     """Search memories by relevance. Pluggable: keyword, vector, or hybrid."""
 
     async def search(
-        self, query: str, namespace: str = "default", limit: int = 5,
+        self,
+        query: str,
+        namespace: str = "default",
+        limit: int = 5,
+        *,
+        tenant_id: str = "default",
+        user_id: str = "default",
+        app: str = "assistant",
     ) -> list[MemoryEntry]: ...
 
 
@@ -69,11 +132,33 @@ class MemoryProvider(Protocol):
     """
 
     async def add(
-        self, content: str, namespace: str = "default", metadata: dict[str, Any] | None = None,
+        self,
+        content: str,
+        namespace: str = "default",
+        metadata: dict[str, Any] | None = None,
+        *,
+        tenant_id: str = "default",
+        user_id: str = "default",
+        app: str = "assistant",
     ) -> str: ...
 
     async def search(
-        self, query: str, namespace: str = "default", limit: int = 5,
+        self,
+        query: str,
+        namespace: str = "default",
+        limit: int = 5,
+        *,
+        tenant_id: str = "default",
+        user_id: str = "default",
+        app: str = "assistant",
     ) -> list[MemoryEntry]: ...
 
-    async def delete(self, memory_id: str) -> bool: ...
+    async def delete(
+        self,
+        memory_id: str,
+        *,
+        tenant_id: str = "default",
+        user_id: str = "default",
+        app: str = "assistant",
+        namespace: str = "default",
+    ) -> bool: ...

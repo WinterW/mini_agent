@@ -17,9 +17,22 @@ class KeywordRetriever:
         self._store = store
 
     async def search(
-        self, query: str, namespace: str = "default", limit: int = 5,
+        self,
+        query: str,
+        namespace: str = "default",
+        limit: int = 5,
+        *,
+        tenant_id: str = "default",
+        user_id: str = "default",
+        app: str = "assistant",
     ) -> list[MemoryEntry]:
-        all_entries = await self._store.list_memories(namespace=namespace, limit=500)
+        all_entries = await self._store.list_memories(
+            namespace=namespace,
+            limit=500,
+            tenant_id=tenant_id,
+            user_id=user_id,
+            app=app,
+        )
         if not query.strip():
             return all_entries[:limit]
 
@@ -41,11 +54,25 @@ class SQLiteFTSRetriever:
         self._store = store
 
     async def search(
-        self, query: str, namespace: str = "default", limit: int = 5,
+        self,
+        query: str,
+        namespace: str = "default",
+        limit: int = 5,
+        *,
+        tenant_id: str = "default",
+        user_id: str = "default",
+        app: str = "assistant",
     ) -> list[MemoryEntry]:
         if not query.strip():
             return []
-        return await self._store.fts_search(query, namespace=namespace, limit=limit)  # type: ignore[attr-defined]
+        return await self._store.fts_search(  # type: ignore[attr-defined]
+            query,
+            namespace=namespace,
+            limit=limit,
+            tenant_id=tenant_id,
+            user_id=user_id,
+            app=app,
+        )
 
 
 def _score(entry: MemoryEntry, terms: list[str]) -> float:
