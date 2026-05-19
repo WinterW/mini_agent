@@ -8,12 +8,16 @@ from copy import deepcopy
 
 from ..models import MemoryEntry, Session
 
+ScopeKey = tuple[str, str, str, str]
+RecordKey = tuple[str, str, str, str, str]
+
 
 class InMemorySessionStore:
     """Dict-backed session store. Data is lost on restart."""
 
     def __init__(self) -> None:
-        self._sessions: dict[str, Session] = {}
+        self._sessions: dict[RecordKey, Session] = {}
+        self._ids_by_scope: dict[ScopeKey, set[str]] = {}
         self._lock = asyncio.Lock()
 
     async def get(
@@ -26,24 +30,21 @@ class InMemorySessionStore:
         namespace: str = "default",
     ) -> Session | None:
         async with self._lock:
-            s = self._sessions.get(session_id)
-            if not s or not _session_matches(s, tenant_id, user_id, app, namespace):
-                return None
-            return deepcopy(s)
+            session = self._sessions.get(_record_key(tenant_id, user_id, app, namespace, session_id))
+            return deepcopy(session) if session is not None else None
 
     async def save(self, session: Session) -> None:
         async with self._lock:
-            existing = self._sessions.get(session.id)
-            if existing and not _session_matches(
-                existing,
+            session.updated_at = time.time()
+            key = _record_key(
                 session.tenant_id,
                 session.user_id,
                 session.app,
                 session.namespace,
-            ):
-                raise KeyError(f"Session id already exists in a different scope: {session.id}")
-            session.updated_at = time.time()
-            self._sessions[session.id] = deepcopy(session)
+                session.id,
+            )
+            self._sessions[key] = deepcopy(session)
+            self._ids_by_scope.setdefault(_scope_key(session), set()).add(session.id)
 
     async def append_messages(
         self,
@@ -57,7 +58,8 @@ class InMemorySessionStore:
         title: str = "",
     ) -> Session:
         async with self._lock:
-            session = self._sessions.get(session_id)
+            key = _record_key(tenant_id, user_id, app, namespace, session_id)
+            session = self._sessions.get(key)
             if session is None:
                 session = Session(
                     id=session_id,
@@ -67,11 +69,10 @@ class InMemorySessionStore:
                     namespace=namespace,
                     title=title,
                 )
-            elif not _session_matches(session, tenant_id, user_id, app, namespace):
-                raise KeyError(f"Session not found in requested scope: {session_id}")
 
             _append_to_session(session, messages)
-            self._sessions[session.id] = deepcopy(session)
+            self._sessions[key] = deepcopy(session)
+            self._ids_by_scope.setdefault((tenant_id, user_id, app, namespace), set()).add(session_id)
             return deepcopy(session)
 
     async def list_sessions(
@@ -85,12 +86,13 @@ class InMemorySessionStore:
         status: str | None = "active",
     ) -> list[Session]:
         async with self._lock:
-            results = [
-                deepcopy(s)
-                for s in self._sessions.values()
-                if _session_matches(s, tenant_id, user_id, app, namespace)
-                and (status is None or s.status == status)
+            scope = (tenant_id, user_id, app, namespace)
+            sessions = [
+                deepcopy(self._sessions[_record_key(*scope, session_id)])
+                for session_id in self._ids_by_scope.get(scope, set())
+                if _record_key(*scope, session_id) in self._sessions
             ]
+        results = [s for s in sessions if status is None or s.status == status]
         results.sort(key=lambda s: s.updated_at, reverse=True)
         return results[:limit]
 
@@ -104,32 +106,38 @@ class InMemorySessionStore:
         namespace: str = "default",
     ) -> bool:
         async with self._lock:
-            s = self._sessions.get(session_id)
-            if not s or not _session_matches(s, tenant_id, user_id, app, namespace):
-                return False
-            return self._sessions.pop(session_id, None) is not None
+            scope = (tenant_id, user_id, app, namespace)
+            key = _record_key(*scope, session_id)
+            deleted = self._sessions.pop(key, None) is not None
+            if deleted:
+                ids = self._ids_by_scope.get(scope)
+                if ids is not None:
+                    ids.discard(session_id)
+                    if not ids:
+                        self._ids_by_scope.pop(scope, None)
+            return deleted
 
 
 class InMemoryMemoryStore:
     """Dict-backed memory store. Data is lost on restart."""
 
     def __init__(self) -> None:
-        self._entries: dict[str, MemoryEntry] = {}
+        self._entries: dict[RecordKey, MemoryEntry] = {}
+        self._ids_by_scope: dict[ScopeKey, set[str]] = {}
         self._lock = asyncio.Lock()
 
     async def add(self, entry: MemoryEntry) -> str:
         async with self._lock:
-            existing = self._entries.get(entry.id)
-            if existing and not _memory_matches(
-                existing,
+            entry.updated_at = time.time()
+            key = _record_key(
                 entry.tenant_id,
                 entry.user_id,
                 entry.app,
                 entry.namespace,
-            ):
-                raise KeyError(f"Memory id already exists in a different scope: {entry.id}")
-            entry.updated_at = time.time()
-            self._entries[entry.id] = deepcopy(entry)
+                entry.id,
+            )
+            self._entries[key] = deepcopy(entry)
+            self._ids_by_scope.setdefault(_scope_key(entry), set()).add(entry.id)
             return entry.id
 
     async def get(
@@ -142,10 +150,8 @@ class InMemoryMemoryStore:
         namespace: str = "default",
     ) -> MemoryEntry | None:
         async with self._lock:
-            e = self._entries.get(memory_id)
-            if not e or not _memory_matches(e, tenant_id, user_id, app, namespace):
-                return None
-            return deepcopy(e)
+            entry = self._entries.get(_record_key(tenant_id, user_id, app, namespace, memory_id))
+            return deepcopy(entry) if entry is not None else None
 
     async def delete(
         self,
@@ -157,10 +163,16 @@ class InMemoryMemoryStore:
         namespace: str = "default",
     ) -> bool:
         async with self._lock:
-            e = self._entries.get(memory_id)
-            if not e or not _memory_matches(e, tenant_id, user_id, app, namespace):
-                return False
-            return self._entries.pop(memory_id, None) is not None
+            scope = (tenant_id, user_id, app, namespace)
+            key = _record_key(*scope, memory_id)
+            deleted = self._entries.pop(key, None) is not None
+            if deleted:
+                ids = self._ids_by_scope.get(scope)
+                if ids is not None:
+                    ids.discard(memory_id)
+                    if not ids:
+                        self._ids_by_scope.pop(scope, None)
+            return deleted
 
     async def list_memories(
         self,
@@ -173,48 +185,34 @@ class InMemoryMemoryStore:
         user_id: str = "default",
         app: str = "assistant",
     ) -> list[MemoryEntry]:
-        results: list[MemoryEntry] = []
         async with self._lock:
-            for e in self._entries.values():
-                if not _memory_matches(e, tenant_id, user_id, app, namespace):
-                    continue
-                if kind and e.kind != kind:
-                    continue
-                if tags and not set(tags).intersection(e.tags):
-                    continue
-                results.append(deepcopy(e))
-        results.sort(key=lambda e: e.created_at, reverse=True)
-        return results[:limit]
+            scope = (tenant_id, user_id, app, namespace)
+            entries = [
+                deepcopy(self._entries[_record_key(*scope, memory_id)])
+                for memory_id in self._ids_by_scope.get(scope, set())
+                if _record_key(*scope, memory_id) in self._entries
+            ]
+        if kind:
+            entries = [e for e in entries if e.kind == kind]
+        if tags:
+            tag_set = set(tags)
+            entries = [e for e in entries if tag_set.intersection(e.tags)]
+        entries.sort(key=lambda e: e.created_at, reverse=True)
+        return entries[:limit]
 
 
-def _session_matches(
-    session: Session,
+def _scope_key(record: Session | MemoryEntry) -> ScopeKey:
+    return (record.tenant_id, record.user_id, record.app, record.namespace)
+
+
+def _record_key(
     tenant_id: str,
     user_id: str,
     app: str,
     namespace: str,
-) -> bool:
-    return (
-        session.tenant_id == tenant_id
-        and session.user_id == user_id
-        and session.app == app
-        and session.namespace == namespace
-    )
-
-
-def _memory_matches(
-    entry: MemoryEntry,
-    tenant_id: str,
-    user_id: str,
-    app: str,
-    namespace: str,
-) -> bool:
-    return (
-        entry.tenant_id == tenant_id
-        and entry.user_id == user_id
-        and entry.app == app
-        and entry.namespace == namespace
-    )
+    record_id: str,
+) -> RecordKey:
+    return (tenant_id, user_id, app, namespace, record_id)
 
 
 def _append_to_session(session: Session, messages: list[dict]) -> None:

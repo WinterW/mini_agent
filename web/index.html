@@ -74,6 +74,7 @@
     font-family: inherit; font-size: 13px;
   }
   #drawer textarea { min-height: 80px; resize: vertical; }
+  .mode-fields[hidden] { display: none; }
   .cfg-option {
     margin-top: 12px;
     padding: 12px;
@@ -163,6 +164,27 @@
   <aside id="drawer">
     <div id="drawer-inner">
       <h2>Settings</h2>
+      <label>Mode</label>
+      <select id="cfg-mode">
+        <option value="personal">Personal assistant</option>
+        <option value="zhaopin">Zhaopin service</option>
+      </select>
+      <div id="service-fields" class="mode-fields" hidden>
+        <label>Service user ID</label>
+        <input id="cfg-service-user" placeholder="required for service mode" />
+        <div class="cfg-option">
+          <div class="cfg-option-row">
+            <input id="cfg-service-new-session" type="checkbox" aria-describedby="cfg-service-new-session-desc" />
+            <div class="cfg-option-body">
+              <label for="cfg-service-new-session" class="cfg-option-label">Start new service session</label>
+              <p id="cfg-service-new-session-desc" class="cfg-option-desc">
+                On: the service archives the user's current active session and creates a new one for this request.
+              </p>
+            </div>
+          </div>
+        </div>
+        <p class="cfg-option-desc" id="service-session-status">Service sessions are managed by the service endpoint.</p>
+      </div>
       <label>Provider</label>
       <select id="cfg-provider">
         <option value="">(env default)</option>
@@ -225,6 +247,11 @@ const $stop = document.getElementById('btn-stop');
 const $sessionSelect = document.getElementById('session-select');
 const $sessionStatus = document.getElementById('session-status');
 const $newSession = document.getElementById('btn-new-session');
+const $mode = document.getElementById('cfg-mode');
+const $serviceFields = document.getElementById('service-fields');
+const $serviceUser = document.getElementById('cfg-service-user');
+const $serviceNewSession = document.getElementById('cfg-service-new-session');
+const $serviceSessionStatus = document.getElementById('service-session-status');
 
 let history = [];          // full trace: user, assistant (+tool_calls), tool, ...
 let abortController = null;
@@ -232,6 +259,13 @@ let allSkills = [];
 let currentSessionId = '';
 
 const LS_TOOL_CTX = 'mini_agent_include_tool_context';
+const PERSONAL_SCOPE = {
+  tenant_id: 'personal',
+  user_id: 'personal',
+  app: 'assistant',
+  namespace: 'default',
+};
+const PERSONAL_SCOPE_QUERY = new URLSearchParams(PERSONAL_SCOPE).toString();
 
 function loadToolContextPref() {
   const el = document.getElementById('cfg-include-tool-context');
@@ -263,10 +297,29 @@ function messagesForRequest() {
 }
 
 function messagesForCurrentTurn(text) {
+  if ($mode.value === 'zhaopin') {
+    return [{ role: 'user', content: text }];
+  }
   if (currentSessionId) {
     return [{ role: 'user', content: text }];
   }
   return messagesForRequest();
+}
+
+function serviceModeEnabled() {
+  return $mode.value === 'zhaopin';
+}
+
+function updateModeUi() {
+  const service = serviceModeEnabled();
+  $serviceFields.hidden = !service;
+  $sessionSelect.disabled = service;
+  $newSession.disabled = service || $newSession.dataset.memoryDisabled === '1';
+  if (service) {
+    $sessionStatus.textContent = 'Personal assistant sessions are paused in service mode.';
+  } else {
+    loadSessions();
+  }
 }
 
 function setStatus(text, cls) {
@@ -342,6 +395,11 @@ function scrollToBottom() {
 async function send() {
   const text = $input.value.trim();
   if (!text || abortController) return;
+  const service = serviceModeEnabled();
+  if (service && !$serviceUser.value.trim()) {
+    appendError('Service user ID is required for service mode.');
+    return;
+  }
   $input.value = '';
   $input.style.height = 'auto';
   history.push({ role: 'user', content: text });
@@ -356,7 +414,11 @@ async function send() {
   $stop.disabled = false;
   setStatus('thinking...', 'busy');
 
-  const cfg = {
+  const cfg = service ? {
+    user_id: $serviceUser.value.trim(),
+    messages: messagesForCurrentTurn(text),
+    new_session: $serviceNewSession.checked,
+  } : {
     messages: messagesForCurrentTurn(text),
     provider: document.getElementById('cfg-provider').value || null,
     model: document.getElementById('cfg-model').value || null,
@@ -364,9 +426,10 @@ async function send() {
     max_steps: parseInt(document.getElementById('cfg-max-steps').value, 10) || null,
     session_id: currentSessionId || null,
   };
+  const endpoint = service ? '/api/service/zhaopin/chat' : '/api/chat';
 
   try {
-    const resp = await fetch('/api/chat', {
+    const resp = await fetch(endpoint, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'Accept': 'text/event-stream' },
       body: JSON.stringify(cfg),
@@ -424,7 +487,12 @@ async function send() {
         try { data = JSON.parse(dataLines.join('\n')); }
         catch { data = dataLines.join('\n'); }
 
-        if (evType === 'step') {
+        if (evType === 'session') {
+          const sid = data.session_id || '';
+          const created = data.created ? 'created' : 'reused';
+          $serviceSessionStatus.textContent = sid ? `Service session ${created}: ${sid}` : 'Service session active.';
+          if ($serviceNewSession.checked) $serviceNewSession.checked = false;
+        } else if (evType === 'step') {
           appendStepDivider(data.index);
           if (data.index > 0) {
             flushStepToHistory();
@@ -503,6 +571,8 @@ document.getElementById('btn-settings').addEventListener('click', () => {
   $drawer.classList.toggle('open');
 });
 
+$mode.addEventListener('change', updateModeUi);
+
 async function loadSkills() {
   try {
     const r = await fetch('/api/skills');
@@ -544,11 +614,12 @@ loadSessions();
 
 async function loadSessions() {
   try {
-    const r = await fetch('/api/sessions?limit=100');
+    const r = await fetch(`/api/sessions?${PERSONAL_SCOPE_QUERY}&limit=100`);
     if (!r.ok) {
       $sessionStatus.textContent = 'Memory disabled.';
       $sessionSelect.innerHTML = '';
       $sessionSelect.appendChild(new Option('(stateless)', ''));
+      $newSession.dataset.memoryDisabled = '1';
       $newSession.disabled = true;
       $newSession.title = 'Set MEMORY_BACKEND to enable server-side sessions.';
       return;
@@ -562,11 +633,17 @@ async function loadSessions() {
       $sessionSelect.appendChild(new Option(label, s.id));
     }
     if (currentSessionId) $sessionSelect.value = currentSessionId;
-    $sessionStatus.textContent = `${sessions.length} session(s) available.`;
-    $newSession.disabled = false;
+    if (!serviceModeEnabled()) {
+      $sessionStatus.textContent = `${sessions.length} session(s) available.`;
+    }
+    $newSession.dataset.memoryDisabled = '0';
+    $newSession.disabled = serviceModeEnabled();
     $newSession.title = '';
   } catch {
-    $sessionStatus.textContent = 'Sessions unavailable.';
+    $newSession.dataset.memoryDisabled = '1';
+    if (!serviceModeEnabled()) {
+      $sessionStatus.textContent = 'Sessions unavailable.';
+    }
     $newSession.disabled = true;
     $newSession.title = 'Sessions API is unavailable.';
   }
@@ -578,7 +655,7 @@ $sessionSelect.addEventListener('change', async () => {
   $thread.innerHTML = '';
   if (!currentSessionId) return;
   try {
-    const r = await fetch(`/api/sessions/${encodeURIComponent(currentSessionId)}`);
+    const r = await fetch(`/api/sessions/${encodeURIComponent(currentSessionId)}?${PERSONAL_SCOPE_QUERY}`);
     if (!r.ok) return;
     const s = await r.json();
     history = s.messages || [];
@@ -604,7 +681,7 @@ document.getElementById('btn-new-session').addEventListener('click', async () =>
     const r = await fetch('/api/sessions', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ namespace: 'default' }),
+      body: JSON.stringify(PERSONAL_SCOPE),
     });
     if (!r.ok) {
       $sessionStatus.textContent = r.status === 503 ? 'Memory disabled.' : `Could not create session (HTTP ${r.status}).`;

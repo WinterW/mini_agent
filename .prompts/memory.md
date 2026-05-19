@@ -27,9 +27,9 @@ Defaults are `tenant_id=default`, `user_id=default`, `app=assistant`, `namespace
 | `manager.py` | `MemoryManager` facade: `load_context` / `save_turn` / `compress_if_needed` |
 | `retriever.py` | `KeywordRetriever` (substring) and `SQLiteFTSRetriever` (FTS5) |
 | `compressor.py` | `TruncateCompressor` (zero-dep) and `SummaryCompressor` (LLM-backed) |
-| `stores/memory_store.py` | `InMemorySessionStore` + `InMemoryMemoryStore` |
+| `stores/memory_store.py` | `InMemorySessionStore` + `InMemoryMemoryStore` with scope indexes |
 | `stores/sqlite_store.py` | `SQLiteSessionStore` + `SQLiteMemoryStore` (with FTS5 indexing) |
-| `stores/file_store.py` | `FileSessionStore` + `FileMemoryStore` (JSON/JSONL) |
+| `stores/file_store.py` | `FileSessionStore` + `FileMemoryStore` (full-scope JSON files) |
 | `stores/__init__.py` | `create_stores(backend)` factory |
 
 `MemoryManager.get_or_create_current_session(...)` provides the common service
@@ -48,9 +48,16 @@ MEMORY_COMPRESSOR=truncate     # "truncate" | "summary" | ""
 
 When `MEMORY_BACKEND=""` (default), the entire system is not initialized — zero overhead.
 
+Backend positioning:
+
+- `memory`: in-process testing and temporary runs; scope indexes avoid scanning unrelated users.
+- `file`: durable local/personal-assistant storage. Files are stored by full scope:
+  `scopes/{tenant_id}/{user_id}/{app}/{namespace}/sessions|memories/{id}.json`.
+- `sqlite`: service-style and higher-concurrency storage, with scope indexes and FTS5.
+
 SQLite stores serialize access through an async lock per store instance. FTS queries are tokenized and quoted before reaching SQLite so punctuation in user queries does not break search syntax. `MEMORY_COMPRESSOR=summary` calls providers with the internal `Message` model, matching normal provider contracts.
 
-SQLite also runs idempotent startup migrations for memory schema columns and indexes. Store implementations reject reusing the same `session.id` or `memory.id` in a different scope; service-generated ids should remain globally unique.
+SQLite also runs idempotent startup migrations for memory schema columns and indexes. File stores write each record atomically through a temporary file and reject unsafe path segments such as `..` or embedded separators.
 
 ## Protocol Extension Points
 

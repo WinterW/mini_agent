@@ -124,13 +124,25 @@ class TestInMemoryStores:
 
     async def test_memory_scope_isolation(self, memory_store):
         await memory_store.add(MemoryEntry(id="shared", tenant_id="t1", user_id="u1", app="job", content="u1"))
-        await memory_store.add(MemoryEntry(id="shared2", tenant_id="t1", user_id="u2", app="job", content="u2"))
+        await memory_store.add(MemoryEntry(id="shared", tenant_id="t1", user_id="u2", app="job", content="u2"))
 
         u1_entries = await memory_store.list_memories(tenant_id="t1", user_id="u1", app="job")
         u2_entries = await memory_store.list_memories(tenant_id="t1", user_id="u2", app="job")
 
         assert [e.content for e in u1_entries] == ["u1"]
         assert [e.content for e in u2_entries] == ["u2"]
+
+    async def test_same_session_id_can_exist_in_different_scopes(self, session_store):
+        await session_store.save(Session(id="shared", tenant_id="t1", user_id="u1", app="job", title="u1"))
+        await session_store.save(Session(id="shared", tenant_id="t1", user_id="u2", app="job", title="u2"))
+
+        u1 = await session_store.get("shared", tenant_id="t1", user_id="u1", app="job")
+        u2 = await session_store.get("shared", tenant_id="t1", user_id="u2", app="job")
+
+        assert u1 is not None
+        assert u2 is not None
+        assert u1.title == "u1"
+        assert u2.title == "u2"
 
 
 # ── SQLite Store ─────────────────────────────────────────────────────
@@ -206,6 +218,18 @@ class TestSQLiteStores:
 
         assert [r.id for r in results] == ["m1"]
 
+    async def test_sqlite_append_rejects_same_session_id_in_different_scope(self, session_store):
+        await session_store.save(Session(id="shared", tenant_id="t1", user_id="u1", app="job"))
+
+        with pytest.raises(KeyError):
+            await session_store.append_messages(
+                "shared",
+                [{"role": "user", "content": "wrong scope"}],
+                tenant_id="t1",
+                user_id="u2",
+                app="job",
+            )
+
 
 # ── File Store ───────────────────────────────────────────────────────
 
@@ -236,6 +260,21 @@ class TestFileStores:
         await session_store.delete("s1")
         assert await session_store.get("s1") is None
 
+    async def test_session_scope_layout_and_isolation(self, session_store, base_dir):
+        await session_store.save(Session(id="shared", tenant_id="t1", user_id="u1", app="job", namespace="n1"))
+        await session_store.save(Session(id="shared", tenant_id="t1", user_id="u2", app="job", namespace="n1"))
+
+        expected = base_dir / "scopes" / "t1" / "u1" / "job" / "n1" / "sessions" / "shared.json"
+        assert expected.is_file()
+
+        u1 = await session_store.get("shared", tenant_id="t1", user_id="u1", app="job", namespace="n1")
+        u2 = await session_store.get("shared", tenant_id="t1", user_id="u2", app="job", namespace="n1")
+        wrong_scope = await session_store.get("shared", tenant_id="t1", user_id="u3", app="job", namespace="n1")
+
+        assert u1 is not None
+        assert u2 is not None
+        assert wrong_scope is None
+
     async def test_memory_crud(self, memory_store):
         e = MemoryEntry(id="m1", namespace="default", content="test memory")
         await memory_store.add(e)
@@ -248,6 +287,46 @@ class TestFileStores:
 
         await memory_store.delete("m1")
         assert await memory_store.get("m1") is None
+
+    async def test_memory_scope_layout_and_isolation(self, memory_store, base_dir):
+        await memory_store.add(
+            MemoryEntry(id="shared", tenant_id="t1", user_id="u1", app="job", namespace="n1", content="u1")
+        )
+        await memory_store.add(
+            MemoryEntry(id="shared", tenant_id="t1", user_id="u2", app="job", namespace="n1", content="u2")
+        )
+
+        expected = base_dir / "scopes" / "t1" / "u1" / "job" / "n1" / "memories" / "shared.json"
+        assert expected.is_file()
+
+        u1 = await memory_store.get("shared", tenant_id="t1", user_id="u1", app="job", namespace="n1")
+        u2 = await memory_store.get("shared", tenant_id="t1", user_id="u2", app="job", namespace="n1")
+        u1_entries = await memory_store.list_memories("n1", tenant_id="t1", user_id="u1", app="job")
+
+        assert u1 is not None
+        assert u2 is not None
+        assert u1.content == "u1"
+        assert u2.content == "u2"
+        assert [e.content for e in u1_entries] == ["u1"]
+
+    async def test_file_store_rejects_path_escape_segments(self, session_store, memory_store):
+        with pytest.raises(ValueError):
+            await session_store.save(Session(id="../escape"))
+        with pytest.raises(ValueError):
+            await memory_store.add(MemoryEntry(id="bad/name", content="bad"))
+
+    async def test_file_store_skips_bad_json_in_list(self, session_store, memory_store, base_dir):
+        await session_store.save(Session(id="good", title="ok"))
+        await memory_store.add(MemoryEntry(id="good", content="ok"))
+        scope = base_dir / "scopes" / "default" / "default" / "assistant" / "default"
+        (scope / "sessions" / "bad.json").write_text("{bad", encoding="utf-8")
+        (scope / "memories" / "bad.json").write_text("{bad", encoding="utf-8")
+
+        sessions = await session_store.list_sessions()
+        memories = await memory_store.list_memories()
+
+        assert [s.id for s in sessions] == ["good"]
+        assert [m.id for m in memories] == ["good"]
 
 
 # ── Retriever ────────────────────────────────────────────────────────

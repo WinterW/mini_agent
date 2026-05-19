@@ -4,6 +4,8 @@ Newest first. One line per change: `YYYY-MM-DD - summary - touched: a, b, c`.
 
 ---
 
+- 2026-05-19 - optimize memory stores with scoped in-memory indexes, full-scope file layout, and SQLite scope-conflict guard - touched: app/memory/stores/**, tests/test_memory.py, README.md, .env.example, .prompts/memory.md, .prompts/changelog.md
+- 2026-05-19 - add optional web UI service mode for zhaopin endpoint and align personal session API calls with personal memory scope - touched: web/index.html, tests/test_frontend.py, tests/test_api.py, .prompts/frontend.md, .prompts/changelog.md
 - 2026-05-18 - move zhaopin service to optional SERVICE_MODULES extension so main/state remain generic - touched: app/extensions.py, app/config.py, app/main.py, app/state.py, services/zhaopin/**, tests/test_api.py, tests/test_orchestrator.py, README.md, AGENT.md, .env.example, .prompts/**
 - 2026-05-18 - split personal assistant and zhaopin service orchestration with server-owned memory scope and current-session policy - touched: app/orchestrators/**, app/api/chat.py, app/api/service_zhaopin.py, app/memory/manager.py, tests/test_orchestrator.py, tests/test_api.py, README.md, AGENT.md, .prompts/**
 - 2026-05-18 - upgrade memory isolation to tenant/user/app/namespace with scoped APIs and atomic session append - touched: app/memory/**, app/api/chat.py, app/api/sessions.py, app/orchestrator.py, tests/test_memory.py, tests/test_orchestrator.py, tests/test_api.py, README.md, AGENT.md, .prompts/**

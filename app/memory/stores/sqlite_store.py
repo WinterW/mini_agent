@@ -193,6 +193,12 @@ class SQLiteSessionStore:
             if row:
                 session = _row_to_session(row)
             else:
+                conflict = self._conn.execute(
+                    "SELECT id FROM sessions WHERE id=?",
+                    (session_id,),
+                ).fetchone()
+                if conflict is not None:
+                    raise KeyError(f"Session id already exists in a different scope: {session_id}")
                 session = Session(
                     id=session_id,
                     tenant_id=tenant_id,

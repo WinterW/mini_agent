@@ -1,6 +1,6 @@
 # Frontend
 
-The entire UI is one file: [web/index.html](../web/index.html). No build step, no framework. ~330 lines of HTML + CSS + vanilla JS.
+The entire UI is one file: [web/index.html](../web/index.html). No build step, no framework.
 
 ## Layout
 
@@ -27,7 +27,7 @@ let allSkills = [];        // populated from /api/skills
 let currentSessionId = ''; // optional server-side session
 ```
 
-`history` is sent verbatim with each request. The server treats the last `user` as the new turn. Assistant entries are appended once a turn finishes (on `done`).
+`history` is sent to the personal assistant endpoint according to the tool-context setting. In service mode, the UI sends only the latest user message plus service fields. Assistant entries are appended once a turn finishes (on `done`).
 
 ## SSE consumption
 
@@ -54,6 +54,7 @@ while (true) {
 
 | Event                    | UI                                                     |
 |--------------------------|--------------------------------------------------------|
+| `session`                | updates service session status                         |
 | `step`                   | divider line "— step N —"                              |
 | `token`                  | append to current assistant bubble                     |
 | `tool_call`              | open a `<details>` "tool_call: name" with args + result placeholder |
@@ -65,10 +66,11 @@ while (true) {
 
 ## Settings drawer
 
-Drives the optional fields of the `POST /api/chat` body:
+Defaults to personal assistant mode and drives the optional fields of the `POST /api/chat` body:
 
 | Drawer field        | Request key      |
 |---------------------|------------------|
+| Mode = personal     | `/api/chat`      |
 | Provider            | `provider`       |
 | Model override      | `model`          |
 | Max steps           | `max_steps`      |
@@ -76,6 +78,10 @@ Drives the optional fields of the `POST /api/chat` body:
 | Session selector    | `session_id`     |
 
 Empty values are sent as `null` so the server falls back to env defaults.
+
+When Mode is `Zhaopin service`, the UI posts to `/api/service/zhaopin/chat`
+with `user_id`, `messages`, and `new_session`. Personal assistant sessions are
+paused in that mode and resume unchanged when switching back.
 
 ## Skills panel
 

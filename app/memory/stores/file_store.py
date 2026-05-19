@@ -1,9 +1,10 @@
-"""File-backed store: JSON files for sessions, JSONL for memories."""
+"""File-backed store with full-scope directory layout."""
 
 from __future__ import annotations
 
 import asyncio
 import json
+import os
 import time
 from copy import deepcopy
 from pathlib import Path
@@ -12,32 +13,22 @@ from ..models import MemoryEntry, Session
 
 
 class FileSessionStore:
-    """Each session is a JSON file: {base}/{namespace}/sessions/{id}.json"""
+    """Each session is a JSON file under its full memory scope."""
 
     def __init__(self, base_dir: str | Path) -> None:
         self._base = Path(base_dir)
         self._lock = asyncio.Lock()
 
-    def _session_path(self, namespace: str, session_id: str) -> Path:
-        return self._base / namespace / "sessions" / f"{session_id}.json"
-
-    def _get_unlocked(
+    def _session_path(
         self,
-        session_id: str,
         *,
         tenant_id: str,
         user_id: str,
         app: str,
         namespace: str,
-    ) -> Session | None:
-        for ns_dir in self._base.iterdir() if self._base.exists() else []:
-            p = ns_dir / "sessions" / f"{session_id}.json"
-            if p.is_file():
-                data = json.loads(p.read_text(encoding="utf-8"))
-                session = Session.from_dict(data)
-                if _session_matches(session, tenant_id, user_id, app, namespace):
-                    return session
-        return None
+        session_id: str,
+    ) -> Path:
+        return _scope_dir(self._base, tenant_id, user_id, app, namespace) / "sessions" / _json_name(session_id)
 
     async def get(
         self,
@@ -49,36 +40,32 @@ class FileSessionStore:
         namespace: str = "default",
     ) -> Session | None:
         async with self._lock:
-            session = self._get_unlocked(
-                session_id,
-                tenant_id=tenant_id,
-                user_id=user_id,
-                app=app,
-                namespace=namespace,
+            session = _read_session(
+                self._session_path(
+                    tenant_id=tenant_id,
+                    user_id=user_id,
+                    app=app,
+                    namespace=namespace,
+                    session_id=session_id,
+                )
             )
+            if session is not None and not _session_matches(session, tenant_id, user_id, app, namespace):
+                return None
             return deepcopy(session) if session else None
 
     async def save(self, session: Session) -> None:
         async with self._lock:
-            self._save_unlocked(session)
-
-    def _save_unlocked(self, session: Session) -> None:
-        existing = self._get_unlocked(
-            session.id,
-            tenant_id=session.tenant_id,
-            user_id=session.user_id,
-            app=session.app,
-            namespace=session.namespace,
-        )
-        if existing is None:
-            for ns_dir in self._base.iterdir() if self._base.exists() else []:
-                p = ns_dir / "sessions" / f"{session.id}.json"
-                if p.is_file():
-                    raise KeyError(f"Session id already exists in a different scope: {session.id}")
-        session.updated_at = time.time()
-        p = self._session_path(session.namespace, session.id)
-        p.parent.mkdir(parents=True, exist_ok=True)
-        p.write_text(json.dumps(session.to_dict(), ensure_ascii=False, indent=2), encoding="utf-8")
+            session.updated_at = time.time()
+            _write_json(
+                self._session_path(
+                    tenant_id=session.tenant_id,
+                    user_id=session.user_id,
+                    app=session.app,
+                    namespace=session.namespace,
+                    session_id=session.id,
+                ),
+                session.to_dict(),
+            )
 
     async def append_messages(
         self,
@@ -92,13 +79,16 @@ class FileSessionStore:
         title: str = "",
     ) -> Session:
         async with self._lock:
-            session = self._get_unlocked(
-                session_id,
+            path = self._session_path(
                 tenant_id=tenant_id,
                 user_id=user_id,
                 app=app,
                 namespace=namespace,
+                session_id=session_id,
             )
+            session = _read_session(path)
+            if session is not None and not _session_matches(session, tenant_id, user_id, app, namespace):
+                raise KeyError(f"Session not found in requested scope: {session_id}")
             if session is None:
                 session = Session(
                     id=session_id,
@@ -109,7 +99,7 @@ class FileSessionStore:
                     title=title,
                 )
             _append_to_session(session, messages)
-            self._save_unlocked(session)
+            _write_json(path, session.to_dict())
             return deepcopy(session)
 
     async def list_sessions(
@@ -122,25 +112,22 @@ class FileSessionStore:
         app: str = "assistant",
         status: str | None = "active",
     ) -> list[Session]:
-        sess_dir = self._base / namespace / "sessions"
-        if not sess_dir.is_dir():
+        sessions_dir = _scope_dir(self._base, tenant_id, user_id, app, namespace) / "sessions"
+        if not sessions_dir.is_dir():
             return []
         sessions: list[Session] = []
         async with self._lock:
-            for p in sorted(sess_dir.glob("*.json"), key=lambda f: f.stat().st_mtime, reverse=True):
-                try:
-                    data = json.loads(p.read_text(encoding="utf-8"))
-                    session = Session.from_dict(data)
-                except (json.JSONDecodeError, KeyError):
+            for path in sessions_dir.glob("*.json"):
+                session = _read_session(path)
+                if session is None:
                     continue
                 if not _session_matches(session, tenant_id, user_id, app, namespace):
                     continue
                 if status is not None and session.status != status:
                     continue
                 sessions.append(session)
-                if len(sessions) >= limit:
-                    break
-        return sessions
+        sessions.sort(key=lambda s: s.updated_at, reverse=True)
+        return sessions[:limit]
 
     async def delete(
         self,
@@ -152,63 +139,50 @@ class FileSessionStore:
         namespace: str = "default",
     ) -> bool:
         async with self._lock:
-            p = self._session_path(namespace, session_id)
-            if p.is_file():
-                session = Session.from_dict(json.loads(p.read_text(encoding="utf-8")))
-                if not _session_matches(session, tenant_id, user_id, app, namespace):
-                    return False
-                p.unlink()
-                return True
-        return False
+            path = self._session_path(
+                tenant_id=tenant_id,
+                user_id=user_id,
+                app=app,
+                namespace=namespace,
+                session_id=session_id,
+            )
+            if not path.is_file():
+                return False
+            path.unlink()
+            return True
 
 
 class FileMemoryStore:
-    """Memories stored as JSONL: {base}/{namespace}/memories.jsonl"""
+    """Each memory is a JSON file under its full memory scope."""
 
     def __init__(self, base_dir: str | Path) -> None:
         self._base = Path(base_dir)
         self._lock = asyncio.Lock()
 
-    def _mem_path(self, namespace: str) -> Path:
-        return self._base / namespace / "memories.jsonl"
-
-    def _read_all(self, namespace: str) -> list[MemoryEntry]:
-        p = self._mem_path(namespace)
-        if not p.is_file():
-            return []
-        entries: list[MemoryEntry] = []
-        for line in p.read_text(encoding="utf-8").splitlines():
-            line = line.strip()
-            if not line:
-                continue
-            try:
-                entries.append(MemoryEntry.from_dict(json.loads(line)))
-            except (json.JSONDecodeError, KeyError):
-                continue
-        return entries
-
-    def _write_all(self, namespace: str, entries: list[MemoryEntry]) -> None:
-        p = self._mem_path(namespace)
-        p.parent.mkdir(parents=True, exist_ok=True)
-        lines = [json.dumps(e.to_dict(), ensure_ascii=False) for e in entries]
-        p.write_text("\n".join(lines) + "\n" if lines else "", encoding="utf-8")
+    def _memory_path(
+        self,
+        *,
+        tenant_id: str,
+        user_id: str,
+        app: str,
+        namespace: str,
+        memory_id: str,
+    ) -> Path:
+        return _scope_dir(self._base, tenant_id, user_id, app, namespace) / "memories" / _json_name(memory_id)
 
     async def add(self, entry: MemoryEntry) -> str:
         async with self._lock:
             entry.updated_at = time.time()
-            entries = self._read_all(entry.namespace)
-            for existing in entries:
-                if existing.id == entry.id and not _memory_matches(
-                    existing,
-                    entry.tenant_id,
-                    entry.user_id,
-                    entry.app,
-                    entry.namespace,
-                ):
-                    raise KeyError(f"Memory id already exists in a different scope: {entry.id}")
-            entries = [e for e in entries if e.id != entry.id]
-            entries.append(entry)
-            self._write_all(entry.namespace, entries)
+            _write_json(
+                self._memory_path(
+                    tenant_id=entry.tenant_id,
+                    user_id=entry.user_id,
+                    app=entry.app,
+                    namespace=entry.namespace,
+                    memory_id=entry.id,
+                ),
+                entry.to_dict(),
+            )
             return entry.id
 
     async def get(
@@ -221,10 +195,18 @@ class FileMemoryStore:
         namespace: str = "default",
     ) -> MemoryEntry | None:
         async with self._lock:
-            for e in self._read_all(namespace):
-                if e.id == memory_id and _memory_matches(e, tenant_id, user_id, app, namespace):
-                    return e
-        return None
+            entry = _read_memory(
+                self._memory_path(
+                    tenant_id=tenant_id,
+                    user_id=user_id,
+                    app=app,
+                    namespace=namespace,
+                    memory_id=memory_id,
+                )
+            )
+            if entry is not None and not _memory_matches(entry, tenant_id, user_id, app, namespace):
+                return None
+            return deepcopy(entry) if entry else None
 
     async def delete(
         self,
@@ -236,16 +218,17 @@ class FileMemoryStore:
         namespace: str = "default",
     ) -> bool:
         async with self._lock:
-            entries = self._read_all(namespace)
-            filtered = [
-                e
-                for e in entries
-                if not (e.id == memory_id and _memory_matches(e, tenant_id, user_id, app, namespace))
-            ]
-            if len(filtered) < len(entries):
-                self._write_all(namespace, filtered)
-                return True
-        return False
+            path = self._memory_path(
+                tenant_id=tenant_id,
+                user_id=user_id,
+                app=app,
+                namespace=namespace,
+                memory_id=memory_id,
+            )
+            if not path.is_file():
+                return False
+            path.unlink()
+            return True
 
     async def list_memories(
         self,
@@ -258,16 +241,65 @@ class FileMemoryStore:
         user_id: str = "default",
         app: str = "assistant",
     ) -> list[MemoryEntry]:
+        memories_dir = _scope_dir(self._base, tenant_id, user_id, app, namespace) / "memories"
+        if not memories_dir.is_dir():
+            return []
+        entries: list[MemoryEntry] = []
         async with self._lock:
-            entries = self._read_all(namespace)
-        entries = [e for e in entries if _memory_matches(e, tenant_id, user_id, app, namespace)]
-        if kind:
-            entries = [e for e in entries if e.kind == kind]
-        if tags:
-            tag_set = set(tags)
-            entries = [e for e in entries if tag_set.intersection(e.tags)]
+            for path in memories_dir.glob("*.json"):
+                entry = _read_memory(path)
+                if entry is None:
+                    continue
+                if not _memory_matches(entry, tenant_id, user_id, app, namespace):
+                    continue
+                if kind and entry.kind != kind:
+                    continue
+                if tags and not set(tags).intersection(entry.tags):
+                    continue
+                entries.append(entry)
         entries.sort(key=lambda e: e.created_at, reverse=True)
         return entries[:limit]
+
+
+def _scope_dir(base: Path, tenant_id: str, user_id: str, app: str, namespace: str) -> Path:
+    return (
+        base
+        / "scopes"
+        / _safe_segment(tenant_id)
+        / _safe_segment(user_id)
+        / _safe_segment(app)
+        / _safe_segment(namespace)
+    )
+
+
+def _json_name(record_id: str) -> str:
+    return f"{_safe_segment(record_id)}.json"
+
+
+def _safe_segment(value: str) -> str:
+    if not value or value in {".", ".."} or "/" in value or "\\" in value:
+        raise ValueError(f"unsafe memory path segment: {value!r}")
+    return value
+
+
+def _read_session(path: Path) -> Session | None:
+    data = _read_json(path)
+    return Session.from_dict(data) if data is not None else None
+
+
+def _read_memory(path: Path) -> MemoryEntry | None:
+    data = _read_json(path)
+    return MemoryEntry.from_dict(data) if data is not None else None
+
+
+def _read_json(path: Path) -> dict | None:
+    if not path.is_file():
+        return None
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return None
+    return data if isinstance(data, dict) else None
 
 
 def _session_matches(
@@ -298,6 +330,13 @@ def _memory_matches(
         and entry.app == app
         and entry.namespace == namespace
     )
+
+
+def _write_json(path: Path, data: dict) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(f".{path.name}.{os.getpid()}.{time.time_ns()}.tmp")
+    tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+    tmp.replace(path)
 
 
 def _append_to_session(session: Session, messages: list[dict]) -> None:

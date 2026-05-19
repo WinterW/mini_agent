@@ -119,9 +119,13 @@ def test_zhaopin_service_rejects_client_scope_override(monkeypatch):
 
 
 def test_company_service_not_mounted_by_default():
+    from fastapi import FastAPI
+
+    test_app = FastAPI()
+    include_service_modules(test_app, [])
     assert not any(
         getattr(route, "path", None) == "/api/service/zhaopin/chat"
-        for route in app.routes
+        for route in test_app.routes
     )
 
 
