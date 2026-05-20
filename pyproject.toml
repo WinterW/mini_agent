@@ -21,6 +21,9 @@ dependencies = [
 redis = [
     "redis>=5.0",
 ]
+postgres = [
+    "asyncpg>=0.30",
+]
 dev = [
     "fakeredis[lua]>=2.23.0",
     "pytest>=8.0.0",

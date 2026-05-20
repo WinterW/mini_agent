@@ -8,6 +8,7 @@ __pycache__/
 .env.*
 !.env.example
 .cache/
+data/
 dist/
 build/
 *.egg-info/

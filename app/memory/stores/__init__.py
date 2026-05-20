@@ -12,11 +12,36 @@ def create_stores(
     data_dir: str = "./data/memory",
     redis_url: str = "redis://localhost:6379/0",
     redis_cluster: bool = False,
+    redis_session_ttl_seconds: int = 30 * 24 * 60 * 60,
+    redis_refresh_ttl_on_read: bool = True,
+    redis_memory_ttl_seconds: int = 0,
+    postgres_dsn: str = "",
+    postgres_min_pool_size: int = 1,
+    postgres_max_pool_size: int = 10,
 ) -> tuple[SessionStore, MemoryStore]:
     """Create a (SessionStore, MemoryStore) pair for the given backend name."""
     return (
-        create_session_store(backend, data_dir, redis_url, redis_cluster),
-        create_memory_store(backend, data_dir, redis_url, redis_cluster),
+        create_session_store(
+            backend,
+            data_dir,
+            redis_url,
+            redis_cluster,
+            redis_session_ttl_seconds,
+            redis_refresh_ttl_on_read,
+            postgres_dsn,
+            postgres_min_pool_size,
+            postgres_max_pool_size,
+        ),
+        create_memory_store(
+            backend,
+            data_dir,
+            redis_url,
+            redis_cluster,
+            redis_memory_ttl_seconds,
+            postgres_dsn,
+            postgres_min_pool_size,
+            postgres_max_pool_size,
+        ),
     )
 
 
@@ -25,6 +50,11 @@ def create_session_store(
     data_dir: str = "./data/memory",
     redis_url: str = "redis://localhost:6379/0",
     redis_cluster: bool = False,
+    redis_session_ttl_seconds: int = 30 * 24 * 60 * 60,
+    redis_refresh_ttl_on_read: bool = True,
+    postgres_dsn: str = "",
+    postgres_min_pool_size: int = 1,
+    postgres_max_pool_size: int = 10,
 ) -> SessionStore:
     """Create a SessionStore backend."""
     if backend == "memory":
@@ -41,11 +71,24 @@ def create_session_store(
         return FileSessionStore(data_dir)
 
     if backend == "redis":
-        RedisMemoryStore, RedisSessionStore = _import_redis_stores()
-        return RedisSessionStore(url=redis_url, cluster=redis_cluster)
+        _RedisMemoryStore, RedisSessionStore = _import_redis_stores()
+        return RedisSessionStore(
+            url=redis_url,
+            cluster=redis_cluster,
+            session_ttl_seconds=redis_session_ttl_seconds,
+            refresh_ttl_on_read=redis_refresh_ttl_on_read,
+        )
+
+    if backend == "postgres":
+        _PostgresMemoryStore, PostgresSessionStore = _import_postgres_stores()
+        return PostgresSessionStore(
+            dsn=postgres_dsn,
+            min_pool_size=postgres_min_pool_size,
+            max_pool_size=postgres_max_pool_size,
+        )
 
     raise ValueError(
-        f"Unknown memory backend: {backend!r}. Choose from: memory, sqlite, file, redis"
+        f"Unknown memory backend: {backend!r}. Choose from: memory, sqlite, file, redis, postgres"
     )
 
 
@@ -54,6 +97,10 @@ def create_memory_store(
     data_dir: str = "./data/memory",
     redis_url: str = "redis://localhost:6379/0",
     redis_cluster: bool = False,
+    redis_memory_ttl_seconds: int = 0,
+    postgres_dsn: str = "",
+    postgres_min_pool_size: int = 1,
+    postgres_max_pool_size: int = 10,
 ) -> MemoryStore:
     """Create a MemoryStore backend."""
     if backend == "memory":
@@ -70,11 +117,23 @@ def create_memory_store(
         return FileMemoryStore(data_dir)
 
     if backend == "redis":
-        RedisMemoryStore, RedisSessionStore = _import_redis_stores()
-        return RedisMemoryStore(url=redis_url, cluster=redis_cluster)
+        RedisMemoryStore, _RedisSessionStore = _import_redis_stores()
+        return RedisMemoryStore(
+            url=redis_url,
+            cluster=redis_cluster,
+            memory_ttl_seconds=redis_memory_ttl_seconds,
+        )
+
+    if backend == "postgres":
+        PostgresMemoryStore, _PostgresSessionStore = _import_postgres_stores()
+        return PostgresMemoryStore(
+            dsn=postgres_dsn,
+            min_pool_size=postgres_min_pool_size,
+            max_pool_size=postgres_max_pool_size,
+        )
 
     raise ValueError(
-        f"Unknown memory backend: {backend!r}. Choose from: memory, sqlite, file, redis"
+        f"Unknown memory backend: {backend!r}. Choose from: memory, sqlite, file, redis, postgres"
     )
 
 
@@ -89,3 +148,16 @@ def _import_redis_stores():
             ) from exc
         raise
     return RedisMemoryStore, RedisSessionStore
+
+
+def _import_postgres_stores():
+    try:
+        from .postgres_store import PostgresMemoryStore, PostgresSessionStore
+    except ModuleNotFoundError as exc:
+        if exc.name == "asyncpg":
+            raise RuntimeError(
+                "PostgreSQL memory backend requires asyncpg>=0.30. "
+                "Install with `uv sync --extra postgres` or `uv run --extra postgres ...`."
+            ) from exc
+        raise
+    return PostgresMemoryStore, PostgresSessionStore

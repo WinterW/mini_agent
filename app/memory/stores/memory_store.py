@@ -103,6 +103,14 @@ class InMemorySessionStore:
                 session.namespace,
                 session.id,
             )
+            existing = self._sessions.get(key)
+            if session.messages:
+                session.message_count = len(session.messages)
+                session.last_message_at = session.updated_at
+            elif existing is not None:
+                session.messages = deepcopy(existing.messages)
+                session.message_count = existing.message_count
+                session.last_message_at = existing.last_message_at
             self._sessions[key] = deepcopy(session)
             self._ids_by_scope.setdefault(_scope_key(session), set()).add(session.id)
 

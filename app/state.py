@@ -106,6 +106,11 @@ def init_memory() -> MemoryManager | None:
         session_backend, settings.MEMORY_DATA_DIR,
         redis_url=settings.MEMORY_REDIS_URL,
         redis_cluster=settings.MEMORY_REDIS_CLUSTER,
+        redis_session_ttl_seconds=settings.MEMORY_REDIS_SESSION_TTL_SECONDS,
+        redis_refresh_ttl_on_read=settings.MEMORY_REDIS_REFRESH_TTL_ON_READ,
+        postgres_dsn=settings.MEMORY_POSTGRES_DSN,
+        postgres_min_pool_size=settings.MEMORY_POSTGRES_MIN_POOL_SIZE,
+        postgres_max_pool_size=settings.MEMORY_POSTGRES_MAX_POOL_SIZE,
     )
     memory_store = None
     if longterm_backend:
@@ -113,6 +118,10 @@ def init_memory() -> MemoryManager | None:
             longterm_backend, settings.MEMORY_DATA_DIR,
             redis_url=settings.MEMORY_REDIS_URL,
             redis_cluster=settings.MEMORY_REDIS_CLUSTER,
+            redis_memory_ttl_seconds=settings.MEMORY_REDIS_MEMORY_TTL_SECONDS,
+            postgres_dsn=settings.MEMORY_POSTGRES_DSN,
+            postgres_min_pool_size=settings.MEMORY_POSTGRES_MIN_POOL_SIZE,
+            postgres_max_pool_size=settings.MEMORY_POSTGRES_MAX_POOL_SIZE,
         )
 
     if longterm_backend == "sqlite" and memory_store is not None:

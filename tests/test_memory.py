@@ -236,17 +236,58 @@ class TestSQLiteStores:
 
         assert [r.id for r in results] == ["m1"]
 
-    async def test_sqlite_append_rejects_same_session_id_in_different_scope(self, session_store):
+    async def test_sqlite_allows_same_session_id_in_different_scopes(self, session_store):
         await session_store.save(Session(id="shared", tenant_id="t1", user_id="u1", app="job"))
+        await session_store.append_messages(
+            "shared",
+            [{"role": "user", "content": "u2"}],
+            tenant_id="t1",
+            user_id="u2",
+            app="job",
+        )
 
-        with pytest.raises(KeyError):
-            await session_store.append_messages(
-                "shared",
-                [{"role": "user", "content": "wrong scope"}],
-                tenant_id="t1",
-                user_id="u2",
-                app="job",
-            )
+        u1 = await session_store.get("shared", tenant_id="t1", user_id="u1", app="job")
+        u2 = await session_store.get("shared", tenant_id="t1", user_id="u2", app="job")
+
+        assert u1 is not None
+        assert u2 is not None
+        assert u1.messages == []
+        assert [m["content"] for m in u2.messages] == ["u2"]
+
+    async def test_sqlite_sessions_table_does_not_store_messages(self, session_store):
+        await session_store.append_messages(
+            "s1",
+            [{"role": "user", "content": f"m{i}"} for i in range(4)],
+        )
+
+        columns = [
+            row["name"]
+            for row in session_store._conn.execute("PRAGMA table_info(sessions)").fetchall()
+        ]
+        rows = session_store._conn.execute(
+            "SELECT seq, payload FROM session_messages WHERE session_id=? ORDER BY seq",
+            ("s1",),
+        ).fetchall()
+
+        assert "messages" not in columns
+        assert [row["seq"] for row in rows] == [0, 1, 2, 3]
+        assert '"m3"' in rows[-1]["payload"]
+
+    async def test_sqlite_message_range_and_recent_queries(self, session_store):
+        await session_store.append_messages(
+            "s1",
+            [{"role": "user", "content": f"m{i}"} for i in range(8)],
+        )
+
+        ranged = await session_store.get_messages("s1", 2, 4)
+        recent = await session_store.get_recent_messages("s1", 3)
+        meta = await session_store.get("s1", include_messages=False)
+
+        assert [m["content"] for m in ranged] == ["m2", "m3", "m4"]
+        assert [m["content"] for m in recent] == ["m5", "m6", "m7"]
+        assert meta is not None
+        assert meta.messages == []
+        assert meta.message_count == 8
 
 
 # ── File Store ───────────────────────────────────────────────────────
@@ -282,7 +323,7 @@ class TestFileStores:
         await session_store.save(Session(id="shared", tenant_id="t1", user_id="u1", app="job", namespace="n1"))
         await session_store.save(Session(id="shared", tenant_id="t1", user_id="u2", app="job", namespace="n1"))
 
-        expected = base_dir / "scopes" / "t1" / "u1" / "job" / "n1" / "sessions" / "shared.json"
+        expected = base_dir / "scopes" / "t1" / "u1" / "job" / "n1" / "sessions" / "shared" / "meta.json"
         assert expected.is_file()
 
         u1 = await session_store.get("shared", tenant_id="t1", user_id="u1", app="job", namespace="n1")
@@ -337,7 +378,9 @@ class TestFileStores:
         await session_store.save(Session(id="good", title="ok"))
         await memory_store.add(MemoryEntry(id="good", content="ok"))
         scope = base_dir / "scopes" / "default" / "default" / "assistant" / "default"
-        (scope / "sessions" / "bad.json").write_text("{bad", encoding="utf-8")
+        bad_session = scope / "sessions" / "bad" / "meta.json"
+        bad_session.parent.mkdir(parents=True)
+        bad_session.write_text("{bad", encoding="utf-8")
         (scope / "memories" / "bad.json").write_text("{bad", encoding="utf-8")
 
         sessions = await session_store.list_sessions()
@@ -345,6 +388,77 @@ class TestFileStores:
 
         assert [s.id for s in sessions] == ["good"]
         assert [m.id for m in memories] == ["good"]
+
+    async def test_file_store_uses_meta_and_append_only_messages_layout(self, session_store, base_dir):
+        await session_store.append_messages(
+            "s1",
+            [{"role": "user", "content": f"m{i}"} for i in range(4)],
+        )
+        await session_store.append_messages("s1", [{"role": "assistant", "content": "m4"}])
+
+        session_dir = (
+            base_dir
+            / "scopes"
+            / "default"
+            / "default"
+            / "assistant"
+            / "default"
+            / "sessions"
+            / "s1"
+        )
+        meta = session_dir / "meta.json"
+        messages = session_dir / "messages.jsonl"
+        listed = await session_store.list_sessions()
+        no_messages = await session_store.get("s1", include_messages=False)
+        full = await session_store.get("s1")
+
+        assert meta.is_file()
+        assert messages.is_file()
+        assert len(messages.read_text(encoding="utf-8").splitlines()) == 5
+        assert listed[0].messages == []
+        assert no_messages is not None
+        assert no_messages.messages == []
+        assert no_messages.message_count == 5
+        assert full is not None
+        assert [m["content"] for m in full.messages] == ["m0", "m1", "m2", "m3", "m4"]
+
+    async def test_file_store_message_range_recent_and_save_without_messages(self, session_store):
+        await session_store.save(
+            Session(id="s1", title="initial", messages=[{"role": "user", "content": f"m{i}"} for i in range(5)])
+        )
+        await session_store.save(Session(id="s1", title="renamed", message_count=5))
+
+        ranged = await session_store.get_messages("s1", 1, 3)
+        recent = await session_store.get_recent_messages("s1", 2)
+        full = await session_store.get("s1")
+
+        assert [m["content"] for m in ranged] == ["m1", "m2", "m3"]
+        assert [m["content"] for m in recent] == ["m3", "m4"]
+        assert full is not None
+        assert full.title == "renamed"
+        assert [m["content"] for m in full.messages] == ["m0", "m1", "m2", "m3", "m4"]
+
+    async def test_file_store_skips_bad_jsonl_lines(self, session_store, base_dir):
+        await session_store.append_messages("s1", [{"role": "user", "content": "good1"}])
+        messages = (
+            base_dir
+            / "scopes"
+            / "default"
+            / "default"
+            / "assistant"
+            / "default"
+            / "sessions"
+            / "s1"
+            / "messages.jsonl"
+        )
+        with messages.open("a", encoding="utf-8") as fh:
+            fh.write("{bad\n")
+            fh.write('{"role": "assistant", "content": "good2"}\n')
+
+        loaded = await session_store.get("s1")
+
+        assert loaded is not None
+        assert [m["content"] for m in loaded.messages] == ["good1", "good2"]
 
 
 # ── Redis Store ──────────────────────────────────────────────────────
@@ -436,6 +550,47 @@ class TestRedisStores:
         assert len(message_keys) == 1
         assert "messages" not in await redis_client.hgetall(meta_keys[0])
         assert await redis_client.llen(message_keys[0]) == 100
+        assert await redis_client.ttl(meta_keys[0]) > 0
+        assert await redis_client.ttl(message_keys[0]) > 0
+        index_ttls = [await redis_client.ttl(key) for key in keys if ":session:index:" in key]
+        assert all(ttl == -1 for ttl in index_ttls)
+
+    async def test_redis_refreshes_session_ttl_on_read(self, redis_client):
+        from app.memory.stores.redis_store import RedisSessionStore
+
+        store = RedisSessionStore(client=redis_client, session_ttl_seconds=60, refresh_ttl_on_read=True)
+        await store.append_messages("s1", [{"role": "user", "content": "hello"}])
+        keys = await redis_client.keys("*")
+        session_keys = [key for key in keys if ":session:meta:" in key or ":session:messages:" in key]
+        for key in session_keys:
+            await redis_client.expire(key, 1)
+
+        assert await store.get_recent_messages("s1", 1) == [{"role": "user", "content": "hello"}]
+        refreshed = [await redis_client.ttl(key) for key in session_keys]
+
+        assert all(ttl > 1 for ttl in refreshed)
+
+    async def test_redis_memory_default_has_no_ttl(self, memory_store, redis_client):
+        await memory_store.add(MemoryEntry(id="m1", content="memory"))
+
+        keys = await redis_client.keys("*")
+        record_keys = [key for key in keys if ":memory:record:" in key]
+
+        assert len(record_keys) == 1
+        assert await redis_client.ttl(record_keys[0]) == -1
+
+    async def test_redis_list_sessions_cleans_stale_expired_meta(self, session_store, redis_client):
+        await session_store.append_messages("s1", [{"role": "user", "content": "hello"}])
+        keys = await redis_client.keys("*")
+        meta_key = next(key for key in keys if ":session:meta:" in key)
+        index_key = next(key for key in keys if ":session:index:" in key and ":status:" in key)
+        await redis_client.delete(meta_key)
+
+        sessions = await session_store.list_sessions()
+
+        assert sessions == []
+        assert await redis_client.zrange(index_key, 0, -1) == []
+
 
     async def test_list_sessions_fills_limit_after_status_filter(self, session_store):
         now = 1000.0
@@ -657,6 +812,27 @@ class TestSessionStoreSummaryUpdate:
         assert updated.summary == "newer"
         assert updated.metadata["summary_until"] == 4
 
+    async def test_save_without_messages_does_not_clear_existing_messages(self, session_store):
+        await session_store.save(
+            Session(
+                id="s1",
+                title="initial",
+                messages=[{"role": "user", "content": f"m{i}"} for i in range(4)],
+            )
+        )
+
+        await session_store.save(Session(id="s1", title="renamed"))
+        loaded = await session_store.get("s1")
+        meta = await session_store.get("s1", include_messages=False)
+
+        assert loaded is not None
+        assert meta is not None
+        assert loaded.title == "renamed"
+        assert [m["content"] for m in loaded.messages] == ["m0", "m1", "m2", "m3"]
+        assert loaded.message_count == 4
+        assert meta.messages == []
+        assert meta.message_count == 4
+
 
 # ── Retriever ────────────────────────────────────────────────────────
 
@@ -766,6 +942,20 @@ class TestMemoryConfig:
         with pytest.raises(ValidationError):
             Settings(MEMORY_CONTEXT_KEEP_MESSAGES=0)
 
+    def test_config_rejects_invalid_redis_ttl(self):
+        with pytest.raises(ValidationError):
+            Settings(MEMORY_REDIS_SESSION_TTL_SECONDS=-1)
+
+        with pytest.raises(ValidationError):
+            Settings(MEMORY_REDIS_MEMORY_TTL_SECONDS=-1)
+
+    def test_config_rejects_invalid_postgres_pool_sizes(self):
+        with pytest.raises(ValidationError):
+            Settings(MEMORY_POSTGRES_MIN_POOL_SIZE=0)
+
+        with pytest.raises(ValidationError):
+            Settings(MEMORY_POSTGRES_MIN_POOL_SIZE=5, MEMORY_POSTGRES_MAX_POOL_SIZE=4)
+
     def test_create_stores_supports_redis_backend(self, monkeypatch):
         from app.memory.stores import create_stores, redis_store
 
@@ -775,6 +965,14 @@ class TestMemoryConfig:
 
         assert sessions.__class__.__name__ == "RedisSessionStore"
         assert memories.__class__.__name__ == "RedisMemoryStore"
+
+    def test_create_stores_supports_postgres_backend(self):
+        from app.memory.stores import create_stores
+
+        sessions, memories = create_stores("postgres", postgres_dsn="postgresql://example/test")
+
+        assert sessions.__class__.__name__ == "PostgresSessionStore"
+        assert memories.__class__.__name__ == "PostgresMemoryStore"
 
 
 # ── Manager ──────────────────────────────────────────────────────────

@@ -48,6 +48,12 @@ class Settings(BaseSettings):
     MEMORY_SUMMARY_TRIGGER_MESSAGES: int = 120
     MEMORY_REDIS_URL: str = "redis://localhost:6379/0"
     MEMORY_REDIS_CLUSTER: bool = False
+    MEMORY_REDIS_SESSION_TTL_SECONDS: int = 30 * 24 * 60 * 60
+    MEMORY_REDIS_REFRESH_TTL_ON_READ: bool = True
+    MEMORY_REDIS_MEMORY_TTL_SECONDS: int = 0
+    MEMORY_POSTGRES_DSN: str = ""
+    MEMORY_POSTGRES_MIN_POOL_SIZE: int = 1
+    MEMORY_POSTGRES_MAX_POOL_SIZE: int = 10
 
     SERVICE_MODULES: str = ""
 
@@ -98,6 +104,14 @@ class Settings(BaseSettings):
     def validate_memory_context_config(self) -> Settings:
         if self.MEMORY_CONTEXT_KEEP_MESSAGES < 1:
             raise ValueError("MEMORY_CONTEXT_KEEP_MESSAGES must be >= 1")
+        if self.MEMORY_REDIS_SESSION_TTL_SECONDS < 0:
+            raise ValueError("MEMORY_REDIS_SESSION_TTL_SECONDS must be >= 0")
+        if self.MEMORY_REDIS_MEMORY_TTL_SECONDS < 0:
+            raise ValueError("MEMORY_REDIS_MEMORY_TTL_SECONDS must be >= 0")
+        if self.MEMORY_POSTGRES_MIN_POOL_SIZE < 1:
+            raise ValueError("MEMORY_POSTGRES_MIN_POOL_SIZE must be >= 1")
+        if self.MEMORY_POSTGRES_MAX_POOL_SIZE < self.MEMORY_POSTGRES_MIN_POOL_SIZE:
+            raise ValueError("MEMORY_POSTGRES_MAX_POOL_SIZE must be >= MEMORY_POSTGRES_MIN_POOL_SIZE")
         if (
             self.MEMORY_CONTEXT_STRATEGY == "summary"
             and self.MEMORY_SUMMARY_TRIGGER_MESSAGES <= self.MEMORY_CONTEXT_KEEP_MESSAGES

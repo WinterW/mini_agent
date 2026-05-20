@@ -1,4 +1,4 @@
-"""SQLite-backed store with FTS5 full-text indexing."""
+"""SQLite-backed stores with normalized session messages and FTS5 memories."""
 
 from __future__ import annotations
 
@@ -8,31 +8,51 @@ import re
 import sqlite3
 import time
 from pathlib import Path
+from typing import Any
 
 from ..models import MemoryEntry, Session
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS sessions (
-    id TEXT PRIMARY KEY,
+    id TEXT NOT NULL,
     tenant_id TEXT NOT NULL DEFAULT 'default',
     user_id TEXT NOT NULL DEFAULT 'default',
     app TEXT NOT NULL DEFAULT 'assistant',
     namespace TEXT NOT NULL DEFAULT 'default',
     title TEXT NOT NULL DEFAULT '',
     status TEXT NOT NULL DEFAULT 'active',
-    messages TEXT NOT NULL DEFAULT '[]',
     summary TEXT NOT NULL DEFAULT '',
     metadata TEXT NOT NULL DEFAULT '{}',
     created_at REAL NOT NULL,
     updated_at REAL NOT NULL,
     last_message_at REAL NOT NULL,
-    message_count INTEGER NOT NULL DEFAULT 0
+    message_count INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (tenant_id, user_id, app, namespace, id)
 );
-CREATE INDEX IF NOT EXISTS idx_sessions_ns ON sessions(namespace, updated_at DESC);
-CREATE INDEX IF NOT EXISTS idx_sessions_scope ON sessions(tenant_id, user_id, app, namespace, status, updated_at DESC);
+CREATE INDEX IF NOT EXISTS idx_sessions_scope
+ON sessions(tenant_id, user_id, app, namespace, status, updated_at DESC);
+
+CREATE TABLE IF NOT EXISTS session_messages (
+    tenant_id TEXT NOT NULL,
+    user_id TEXT NOT NULL,
+    app TEXT NOT NULL,
+    namespace TEXT NOT NULL,
+    session_id TEXT NOT NULL,
+    seq INTEGER NOT NULL,
+    role TEXT NOT NULL DEFAULT '',
+    content TEXT NOT NULL DEFAULT '',
+    payload TEXT NOT NULL DEFAULT '{}',
+    created_at REAL NOT NULL,
+    PRIMARY KEY (tenant_id, user_id, app, namespace, session_id, seq),
+    FOREIGN KEY (tenant_id, user_id, app, namespace, session_id)
+        REFERENCES sessions(tenant_id, user_id, app, namespace, id)
+        ON DELETE CASCADE
+);
+CREATE INDEX IF NOT EXISTS idx_session_messages_recent
+ON session_messages(tenant_id, user_id, app, namespace, session_id, seq DESC);
 
 CREATE TABLE IF NOT EXISTS memories (
-    id TEXT PRIMARY KEY,
+    id TEXT NOT NULL,
     tenant_id TEXT NOT NULL DEFAULT 'default',
     user_id TEXT NOT NULL DEFAULT 'default',
     app TEXT NOT NULL DEFAULT 'assistant',
@@ -44,10 +64,11 @@ CREATE TABLE IF NOT EXISTS memories (
     metadata TEXT NOT NULL DEFAULT '{}',
     created_at REAL NOT NULL,
     updated_at REAL NOT NULL,
-    confidence REAL NOT NULL DEFAULT 1.0
+    confidence REAL NOT NULL DEFAULT 1.0,
+    PRIMARY KEY (tenant_id, user_id, app, namespace, id)
 );
-CREATE INDEX IF NOT EXISTS idx_memories_ns ON memories(namespace, created_at DESC);
-CREATE INDEX IF NOT EXISTS idx_memories_scope ON memories(tenant_id, user_id, app, namespace, kind, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_memories_scope
+ON memories(tenant_id, user_id, app, namespace, kind, created_at DESC);
 
 CREATE VIRTUAL TABLE IF NOT EXISTS memories_fts USING fts5(
     id UNINDEXED, content, tags, content=memories, content_rowid=rowid
@@ -76,53 +97,13 @@ def _connect(db_path: str) -> sqlite3.Connection:
     conn.execute("PRAGMA journal_mode=WAL")
     conn.execute("PRAGMA foreign_keys=ON")
     conn.executescript(_SCHEMA)
-    _migrate_schema(conn)
+    conn.commit()
     return conn
 
 
-def _migrate_schema(conn: sqlite3.Connection) -> None:
-    session_cols = _table_columns(conn, "sessions")
-    session_additions = {
-        "tenant_id": "TEXT NOT NULL DEFAULT 'default'",
-        "user_id": "TEXT NOT NULL DEFAULT 'default'",
-        "app": "TEXT NOT NULL DEFAULT 'assistant'",
-        "status": "TEXT NOT NULL DEFAULT 'active'",
-        "last_message_at": "REAL NOT NULL DEFAULT 0",
-    }
-    for name, ddl in session_additions.items():
-        if name not in session_cols:
-            conn.execute(f"ALTER TABLE sessions ADD COLUMN {name} {ddl}")
-    conn.execute(
-        "UPDATE sessions SET last_message_at=updated_at WHERE last_message_at=0"
-    )
-
-    memory_cols = _table_columns(conn, "memories")
-    memory_additions = {
-        "tenant_id": "TEXT NOT NULL DEFAULT 'default'",
-        "user_id": "TEXT NOT NULL DEFAULT 'default'",
-        "app": "TEXT NOT NULL DEFAULT 'assistant'",
-        "updated_at": "REAL NOT NULL DEFAULT 0",
-        "confidence": "REAL NOT NULL DEFAULT 1.0",
-    }
-    for name, ddl in memory_additions.items():
-        if name not in memory_cols:
-            conn.execute(f"ALTER TABLE memories ADD COLUMN {name} {ddl}")
-    conn.execute("UPDATE memories SET updated_at=created_at WHERE updated_at=0")
-    conn.execute(
-        "CREATE INDEX IF NOT EXISTS idx_sessions_scope ON sessions(tenant_id, user_id, app, namespace, status, updated_at DESC)"
-    )
-    conn.execute(
-        "CREATE INDEX IF NOT EXISTS idx_memories_scope ON memories(tenant_id, user_id, app, namespace, kind, created_at DESC)"
-    )
-    conn.commit()
-
-
-def _table_columns(conn: sqlite3.Connection, table: str) -> set[str]:
-    rows = conn.execute(f"PRAGMA table_info({table})").fetchall()
-    return {row["name"] for row in rows}
-
-
 class SQLiteSessionStore:
+    """SQLite session store with metadata and messages split into tables."""
+
     def __init__(self, db_path: str | Path) -> None:
         self._db_path = str(db_path)
         Path(db_path).parent.mkdir(parents=True, exist_ok=True)
@@ -140,17 +121,15 @@ class SQLiteSessionStore:
         include_messages: bool = True,
     ) -> Session | None:
         def _do() -> Session | None:
-            row = self._conn.execute(
-                """SELECT * FROM sessions
-                   WHERE id=? AND tenant_id=? AND user_id=? AND app=? AND namespace=?""",
-                (session_id, tenant_id, user_id, app, namespace),
-            ).fetchone()
-            if not row:
+            row = _select_session(self._conn, session_id, tenant_id, user_id, app, namespace)
+            if row is None:
                 return None
             session = _row_to_session(row)
-            if not include_messages:
-                session.messages = []
+            if include_messages:
+                session.messages = _select_messages(self._conn, session_id, 0, -1, tenant_id, user_id, app, namespace)
+                session.message_count = len(session.messages)
             return session
+
         async with self._lock:
             return await asyncio.to_thread(_do)
 
@@ -164,17 +143,10 @@ class SQLiteSessionStore:
         user_id: str = "default",
         app: str = "assistant",
         namespace: str = "default",
-    ) -> list[dict]:
-        def _do() -> list[dict]:
-            row = self._conn.execute(
-                """SELECT messages FROM sessions
-                   WHERE id=? AND tenant_id=? AND user_id=? AND app=? AND namespace=?""",
-                (session_id, tenant_id, user_id, app, namespace),
-            ).fetchone()
-            if not row:
-                return []
-            messages = json.loads(row["messages"])
-            return _message_range(messages, start, end)
+    ) -> list[dict[str, Any]]:
+        def _do() -> list[dict[str, Any]]:
+            return _select_messages(self._conn, session_id, start, end, tenant_id, user_id, app, namespace)
+
         async with self._lock:
             return await asyncio.to_thread(_do)
 
@@ -187,18 +159,21 @@ class SQLiteSessionStore:
         user_id: str = "default",
         app: str = "assistant",
         namespace: str = "default",
-    ) -> list[dict]:
+    ) -> list[dict[str, Any]]:
         if limit <= 0:
             return []
-        return await self.get_messages(
-            session_id,
-            -limit,
-            -1,
-            tenant_id=tenant_id,
-            user_id=user_id,
-            app=app,
-            namespace=namespace,
-        )
+
+        def _do() -> list[dict[str, Any]]:
+            rows = self._conn.execute(
+                """SELECT payload FROM session_messages
+                   WHERE tenant_id=? AND user_id=? AND app=? AND namespace=? AND session_id=?
+                   ORDER BY seq DESC LIMIT ?""",
+                (tenant_id, user_id, app, namespace, session_id, limit),
+            ).fetchall()
+            return [_payload_to_message(row["payload"]) for row in reversed(rows)]
+
+        async with self._lock:
+            return await asyncio.to_thread(_do)
 
     async def get_message_count(
         self,
@@ -211,46 +186,47 @@ class SQLiteSessionStore:
     ) -> int:
         def _do() -> int:
             row = self._conn.execute(
-                """SELECT message_count, messages FROM sessions
-                   WHERE id=? AND tenant_id=? AND user_id=? AND app=? AND namespace=?""",
-                (session_id, tenant_id, user_id, app, namespace),
+                """SELECT message_count FROM sessions
+                   WHERE tenant_id=? AND user_id=? AND app=? AND namespace=? AND id=?""",
+                (tenant_id, user_id, app, namespace, session_id),
             ).fetchone()
-            if not row:
-                return 0
-            count = int(row["message_count"])
-            if count:
-                return count
-            return len(json.loads(row["messages"]))
+            return int(row["message_count"]) if row else 0
+
         async with self._lock:
             return await asyncio.to_thread(_do)
 
     async def save(self, session: Session) -> None:
         def _do() -> None:
-            _raise_on_session_scope_conflict(self._conn, session)
-            session.updated_at = time.time()
-            self._conn.execute(
-                """INSERT OR REPLACE INTO sessions
-                   (id, tenant_id, user_id, app, namespace, title, status, messages, summary,
-                    metadata, created_at, updated_at, last_message_at, message_count)
-                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
-                (
-                    session.id, session.tenant_id, session.user_id, session.app,
-                    session.namespace, session.title, session.status,
-                    json.dumps(session.messages, ensure_ascii=False),
-                    session.summary,
-                    json.dumps(session.metadata, ensure_ascii=False),
-                    session.created_at, session.updated_at, session.last_message_at,
-                    session.message_count,
-                ),
-            )
-            self._conn.commit()
+            self._conn.execute("BEGIN IMMEDIATE")
+            try:
+                if not session.messages:
+                    existing = _select_session(
+                        self._conn,
+                        session.id,
+                        session.tenant_id,
+                        session.user_id,
+                        session.app,
+                        session.namespace,
+                    )
+                    if existing is not None:
+                        session.message_count = existing["message_count"]
+                        session.last_message_at = existing["last_message_at"]
+                _upsert_session_meta(self._conn, session)
+                if session.messages:
+                    _replace_session_messages(self._conn, session)
+                    _upsert_session_meta(self._conn, session)
+                self._conn.commit()
+            except Exception:
+                self._conn.rollback()
+                raise
+
         async with self._lock:
             await asyncio.to_thread(_do)
 
     async def append_messages(
         self,
         session_id: str,
-        messages: list[dict],
+        messages: list[dict[str, Any]],
         *,
         tenant_id: str = "default",
         user_id: str = "default",
@@ -259,31 +235,42 @@ class SQLiteSessionStore:
         title: str = "",
     ) -> Session:
         def _do() -> Session:
-            row = self._conn.execute(
-                """SELECT * FROM sessions
-                   WHERE id=? AND tenant_id=? AND user_id=? AND app=? AND namespace=?""",
-                (session_id, tenant_id, user_id, app, namespace),
-            ).fetchone()
-            if row:
-                session = _row_to_session(row)
-            else:
-                conflict = self._conn.execute(
-                    "SELECT id FROM sessions WHERE id=?",
-                    (session_id,),
-                ).fetchone()
-                if conflict is not None:
-                    raise KeyError(f"Session id already exists in a different scope: {session_id}")
-                session = Session(
-                    id=session_id,
-                    tenant_id=tenant_id,
-                    user_id=user_id,
-                    app=app,
-                    namespace=namespace,
-                    title=title,
-                )
-            _append_to_session(session, messages)
-            self._save_unlocked(session)
-            return session
+            now = time.time()
+            self._conn.execute("BEGIN IMMEDIATE")
+            try:
+                row = _select_session(self._conn, session_id, tenant_id, user_id, app, namespace)
+                if row is None:
+                    session = Session(
+                        id=session_id,
+                        tenant_id=tenant_id,
+                        user_id=user_id,
+                        app=app,
+                        namespace=namespace,
+                        title=title,
+                        created_at=now,
+                        updated_at=now,
+                        last_message_at=now,
+                    )
+                    _upsert_session_meta(self._conn, session)
+                else:
+                    session = _row_to_session(row)
+
+                next_seq = session.message_count
+                for offset, message in enumerate(messages):
+                    _insert_message(
+                        self._conn,
+                        session,
+                        next_seq + offset,
+                        message,
+                        now,
+                    )
+                _append_to_session_meta(session, messages, now)
+                _upsert_session_meta(self._conn, session)
+                self._conn.commit()
+                return session
+            except Exception:
+                self._conn.rollback()
+                raise
 
         async with self._lock:
             return await asyncio.to_thread(_do)
@@ -300,60 +287,23 @@ class SQLiteSessionStore:
         namespace: str = "default",
     ) -> Session | None:
         def _do() -> Session | None:
-            row = self._conn.execute(
-                """SELECT * FROM sessions
-                   WHERE id=? AND tenant_id=? AND user_id=? AND app=? AND namespace=?""",
-                (session_id, tenant_id, user_id, app, namespace),
-            ).fetchone()
+            row = _select_session(self._conn, session_id, tenant_id, user_id, app, namespace)
             if row is None:
                 return None
             session = _row_to_session(row)
-            incoming_until = _clamp_summary_until(summary_until, len(session.messages))
-            current_until = _clamp_summary_until(session.metadata.get("summary_until", 0), len(session.messages))
+            incoming_until = _clamp_summary_until(summary_until, session.message_count)
+            current_until = _clamp_summary_until(session.metadata.get("summary_until", 0), session.message_count)
             if current_until >= incoming_until:
                 return session
             session.summary = summary
             session.metadata["summary_until"] = incoming_until
             session.updated_at = time.time()
-            self._conn.execute(
-                """UPDATE sessions
-                   SET summary=?, metadata=?, updated_at=?
-                   WHERE id=? AND tenant_id=? AND user_id=? AND app=? AND namespace=?""",
-                (
-                    session.summary,
-                    json.dumps(session.metadata, ensure_ascii=False),
-                    session.updated_at,
-                    session.id,
-                    session.tenant_id,
-                    session.user_id,
-                    session.app,
-                    session.namespace,
-                ),
-            )
+            _upsert_session_meta(self._conn, session)
             self._conn.commit()
             return session
 
         async with self._lock:
             return await asyncio.to_thread(_do)
-
-    def _save_unlocked(self, session: Session) -> None:
-        session.updated_at = time.time()
-        self._conn.execute(
-            """INSERT OR REPLACE INTO sessions
-               (id, tenant_id, user_id, app, namespace, title, status, messages, summary,
-                metadata, created_at, updated_at, last_message_at, message_count)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
-            (
-                session.id, session.tenant_id, session.user_id, session.app,
-                session.namespace, session.title, session.status,
-                json.dumps(session.messages, ensure_ascii=False),
-                session.summary,
-                json.dumps(session.metadata, ensure_ascii=False),
-                session.created_at, session.updated_at, session.last_message_at,
-                session.message_count,
-            ),
-        )
-        self._conn.commit()
 
     async def list_sessions(
         self,
@@ -376,7 +326,8 @@ class SQLiteSessionStore:
                 f"SELECT * FROM sessions WHERE {' AND '.join(clauses)} ORDER BY updated_at DESC LIMIT ?",
                 params,
             ).fetchall()
-            return [_row_to_session(r) for r in rows]
+            return [_row_to_session(row) for row in rows]
+
         async with self._lock:
             return await asyncio.to_thread(_do)
 
@@ -392,16 +343,19 @@ class SQLiteSessionStore:
         def _do() -> bool:
             cur = self._conn.execute(
                 """DELETE FROM sessions
-                   WHERE id=? AND tenant_id=? AND user_id=? AND app=? AND namespace=?""",
-                (session_id, tenant_id, user_id, app, namespace),
+                   WHERE tenant_id=? AND user_id=? AND app=? AND namespace=? AND id=?""",
+                (tenant_id, user_id, app, namespace, session_id),
             )
             self._conn.commit()
             return cur.rowcount > 0
+
         async with self._lock:
             return await asyncio.to_thread(_do)
 
 
 class SQLiteMemoryStore:
+    """SQLite long-term memory store with FTS5 search."""
+
     def __init__(self, db_path: str | Path) -> None:
         self._db_path = str(db_path)
         Path(db_path).parent.mkdir(parents=True, exist_ok=True)
@@ -410,18 +364,13 @@ class SQLiteMemoryStore:
 
     async def add(self, entry: MemoryEntry) -> str:
         def _do() -> str:
-            _raise_on_memory_scope_conflict(self._conn, entry)
             entry.updated_at = time.time()
             self._conn.execute(
                 """INSERT INTO memories
                    (id, tenant_id, user_id, app, namespace, kind, content, tags,
                     source_session_id, metadata, created_at, updated_at, confidence)
                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                   ON CONFLICT(id) DO UPDATE SET
-                       tenant_id=excluded.tenant_id,
-                       user_id=excluded.user_id,
-                       app=excluded.app,
-                       namespace=excluded.namespace,
+                   ON CONFLICT(tenant_id, user_id, app, namespace, id) DO UPDATE SET
                        kind=excluded.kind,
                        content=excluded.content,
                        tags=excluded.tags,
@@ -431,16 +380,24 @@ class SQLiteMemoryStore:
                        updated_at=excluded.updated_at,
                        confidence=excluded.confidence""",
                 (
-                    entry.id, entry.tenant_id, entry.user_id, entry.app,
-                    entry.namespace, entry.kind, entry.content,
+                    entry.id,
+                    entry.tenant_id,
+                    entry.user_id,
+                    entry.app,
+                    entry.namespace,
+                    entry.kind,
+                    entry.content,
                     json.dumps(entry.tags, ensure_ascii=False),
                     entry.source_session_id,
                     json.dumps(entry.metadata, ensure_ascii=False),
-                    entry.created_at, entry.updated_at, entry.confidence,
+                    entry.created_at,
+                    entry.updated_at,
+                    entry.confidence,
                 ),
             )
             self._conn.commit()
             return entry.id
+
         async with self._lock:
             return await asyncio.to_thread(_do)
 
@@ -454,14 +411,9 @@ class SQLiteMemoryStore:
         namespace: str = "default",
     ) -> MemoryEntry | None:
         def _do() -> MemoryEntry | None:
-            row = self._conn.execute(
-                """SELECT * FROM memories
-                   WHERE id=? AND tenant_id=? AND user_id=? AND app=? AND namespace=?""",
-                (memory_id, tenant_id, user_id, app, namespace),
-            ).fetchone()
-            if not row:
-                return None
-            return _row_to_memory(row)
+            row = _select_memory(self._conn, memory_id, tenant_id, user_id, app, namespace)
+            return _row_to_memory(row) if row else None
+
         async with self._lock:
             return await asyncio.to_thread(_do)
 
@@ -477,11 +429,12 @@ class SQLiteMemoryStore:
         def _do() -> bool:
             cur = self._conn.execute(
                 """DELETE FROM memories
-                   WHERE id=? AND tenant_id=? AND user_id=? AND app=? AND namespace=?""",
-                (memory_id, tenant_id, user_id, app, namespace),
+                   WHERE tenant_id=? AND user_id=? AND app=? AND namespace=? AND id=?""",
+                (tenant_id, user_id, app, namespace, memory_id),
             )
             self._conn.commit()
             return cur.rowcount > 0
+
         async with self._lock:
             return await asyncio.to_thread(_do)
 
@@ -502,14 +455,17 @@ class SQLiteMemoryStore:
             if kind:
                 clauses.append("kind=?")
                 params.append(kind)
-            sql = f"SELECT * FROM memories WHERE {' AND '.join(clauses)} ORDER BY created_at DESC LIMIT ?"
             params.append(limit)
-            rows = self._conn.execute(sql, params).fetchall()
-            results = [_row_to_memory(r) for r in rows]
+            rows = self._conn.execute(
+                f"SELECT * FROM memories WHERE {' AND '.join(clauses)} ORDER BY created_at DESC LIMIT ?",
+                params,
+            ).fetchall()
+            results = [_row_to_memory(row) for row in rows]
             if tags:
                 tag_set = set(tags)
-                results = [e for e in results if tag_set.intersection(e.tags)]
+                results = [entry for entry in results if tag_set.intersection(entry.tags)]
             return results
+
         async with self._lock:
             return await asyncio.to_thread(_do)
 
@@ -523,7 +479,6 @@ class SQLiteMemoryStore:
         user_id: str = "default",
         app: str = "assistant",
     ) -> list[MemoryEntry]:
-        """Full-text search using FTS5."""
         fts_query = _to_fts_query(query)
         if not fts_query:
             return []
@@ -531,24 +486,158 @@ class SQLiteMemoryStore:
         def _do() -> list[MemoryEntry]:
             rows = self._conn.execute(
                 """SELECT m.* FROM memories m
-                   JOIN memories_fts f ON m.id = f.id
+                   JOIN memories_fts f ON m.rowid = f.rowid
                    WHERE memories_fts MATCH ? AND m.namespace = ?
                    AND m.tenant_id = ? AND m.user_id = ? AND m.app = ?
                    ORDER BY rank LIMIT ?""",
                 (fts_query, namespace, tenant_id, user_id, app, limit),
             ).fetchall()
-            return [_row_to_memory(r) for r in rows]
+            return [_row_to_memory(row) for row in rows]
+
         async with self._lock:
             return await asyncio.to_thread(_do)
 
 
-def _to_fts_query(query: str) -> str:
-    terms = re.findall(r"[\w-]+", query, flags=re.UNICODE)
-    quoted = []
-    for term in terms:
-        escaped = term.replace('"', '""')
-        quoted.append(f'"{escaped}"')
-    return " OR ".join(quoted)
+def _select_session(
+    conn: sqlite3.Connection,
+    session_id: str,
+    tenant_id: str,
+    user_id: str,
+    app: str,
+    namespace: str,
+) -> sqlite3.Row | None:
+    return conn.execute(
+        """SELECT * FROM sessions
+           WHERE tenant_id=? AND user_id=? AND app=? AND namespace=? AND id=?""",
+        (tenant_id, user_id, app, namespace, session_id),
+    ).fetchone()
+
+
+def _select_messages(
+    conn: sqlite3.Connection,
+    session_id: str,
+    start: int,
+    end: int,
+    tenant_id: str,
+    user_id: str,
+    app: str,
+    namespace: str,
+) -> list[dict[str, Any]]:
+    count = conn.execute(
+        """SELECT message_count FROM sessions
+           WHERE tenant_id=? AND user_id=? AND app=? AND namespace=? AND id=?""",
+        (tenant_id, user_id, app, namespace, session_id),
+    ).fetchone()
+    if not count:
+        return []
+    first, last = _normalize_range(start, end, int(count["message_count"]))
+    if first > last:
+        return []
+    rows = conn.execute(
+        """SELECT payload FROM session_messages
+           WHERE tenant_id=? AND user_id=? AND app=? AND namespace=? AND session_id=?
+           AND seq BETWEEN ? AND ?
+           ORDER BY seq ASC""",
+        (tenant_id, user_id, app, namespace, session_id, first, last),
+    ).fetchall()
+    return [_payload_to_message(row["payload"]) for row in rows]
+
+
+def _select_memory(
+    conn: sqlite3.Connection,
+    memory_id: str,
+    tenant_id: str,
+    user_id: str,
+    app: str,
+    namespace: str,
+) -> sqlite3.Row | None:
+    return conn.execute(
+        """SELECT * FROM memories
+           WHERE tenant_id=? AND user_id=? AND app=? AND namespace=? AND id=?""",
+        (tenant_id, user_id, app, namespace, memory_id),
+    ).fetchone()
+
+
+def _upsert_session_meta(conn: sqlite3.Connection, session: Session) -> None:
+    conn.execute(
+        """INSERT INTO sessions
+           (id, tenant_id, user_id, app, namespace, title, status, summary,
+            metadata, created_at, updated_at, last_message_at, message_count)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+           ON CONFLICT(tenant_id, user_id, app, namespace, id) DO UPDATE SET
+               title=excluded.title,
+               status=excluded.status,
+               summary=excluded.summary,
+               metadata=excluded.metadata,
+               updated_at=excluded.updated_at,
+               last_message_at=excluded.last_message_at,
+               message_count=excluded.message_count""",
+        (
+            session.id,
+            session.tenant_id,
+            session.user_id,
+            session.app,
+            session.namespace,
+            session.title,
+            session.status,
+            session.summary,
+            json.dumps(session.metadata, ensure_ascii=False),
+            session.created_at,
+            session.updated_at,
+            session.last_message_at,
+            session.message_count,
+        ),
+    )
+
+
+def _replace_session_messages(conn: sqlite3.Connection, session: Session) -> None:
+    conn.execute(
+        """DELETE FROM session_messages
+           WHERE tenant_id=? AND user_id=? AND app=? AND namespace=? AND session_id=?""",
+        (session.tenant_id, session.user_id, session.app, session.namespace, session.id),
+    )
+    now = time.time()
+    for seq, message in enumerate(session.messages):
+        _insert_message(conn, session, seq, message, now)
+    session.message_count = len(session.messages)
+
+
+def _insert_message(
+    conn: sqlite3.Connection,
+    session: Session,
+    seq: int,
+    message: dict[str, Any],
+    created_at: float,
+) -> None:
+    conn.execute(
+        """INSERT INTO session_messages
+           (tenant_id, user_id, app, namespace, session_id, seq, role, content, payload, created_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+        (
+            session.tenant_id,
+            session.user_id,
+            session.app,
+            session.namespace,
+            session.id,
+            seq,
+            str(message.get("role", "")),
+            str(message.get("content", "")),
+            json.dumps(message, ensure_ascii=False),
+            created_at,
+        ),
+    )
+
+
+def _append_to_session_meta(session: Session, messages: list[dict[str, Any]], now: float) -> None:
+    session.message_count += len(messages)
+    session.updated_at = now
+    if messages:
+        session.last_message_at = now
+    if not session.title:
+        for message in messages:
+            if message.get("role") == "user" and message.get("content"):
+                session.title = str(message["content"])[:60]
+                break
 
 
 def _row_to_session(row: sqlite3.Row) -> Session:
@@ -560,7 +649,7 @@ def _row_to_session(row: sqlite3.Row) -> Session:
         namespace=row["namespace"],
         title=row["title"],
         status=row["status"],
-        messages=json.loads(row["messages"]),
+        messages=[],
         summary=row["summary"],
         metadata=json.loads(row["metadata"]),
         created_at=row["created_at"],
@@ -590,46 +679,28 @@ def _row_to_memory(row: sqlite3.Row) -> MemoryEntry:
     )
 
 
-def _raise_on_session_scope_conflict(conn: sqlite3.Connection, session: Session) -> None:
-    row = conn.execute("SELECT * FROM sessions WHERE id=?", (session.id,)).fetchone()
-    if row is None:
-        return
-    existing = _row_to_session(row)
-    if (
-        existing.tenant_id != session.tenant_id
-        or existing.user_id != session.user_id
-        or existing.app != session.app
-        or existing.namespace != session.namespace
-    ):
-        raise KeyError(f"Session id already exists in a different scope: {session.id}")
+def _payload_to_message(payload: str) -> dict[str, Any]:
+    data = json.loads(payload)
+    return data if isinstance(data, dict) else {}
 
 
-def _raise_on_memory_scope_conflict(conn: sqlite3.Connection, entry: MemoryEntry) -> None:
-    row = conn.execute("SELECT * FROM memories WHERE id=?", (entry.id,)).fetchone()
-    if row is None:
-        return
-    existing = _row_to_memory(row)
-    if (
-        existing.tenant_id != entry.tenant_id
-        or existing.user_id != entry.user_id
-        or existing.app != entry.app
-        or existing.namespace != entry.namespace
-    ):
-        raise KeyError(f"Memory id already exists in a different scope: {entry.id}")
+def _normalize_range(start: int, end: int, count: int) -> tuple[int, int]:
+    if count <= 0:
+        return (0, -1)
+    first = count + start if start < 0 else start
+    last = count + end if end < 0 else end
+    first = max(0, first)
+    last = min(count - 1, last)
+    return first, last
 
 
-def _append_to_session(session: Session, messages: list[dict]) -> None:
-    now = time.time()
-    session.messages.extend(messages)
-    session.message_count += len(messages)
-    session.updated_at = now
-    if messages:
-        session.last_message_at = now
-    if not session.title:
-        for message in messages:
-            if message.get("role") == "user" and message.get("content"):
-                session.title = str(message["content"])[:60]
-                break
+def _to_fts_query(query: str) -> str:
+    terms = re.findall(r"[\w-]+", query, flags=re.UNICODE)
+    quoted = []
+    for term in terms:
+        escaped = term.replace('"', '""')
+        quoted.append(f'"{escaped}"')
+    return " OR ".join(quoted)
 
 
 def _clamp_summary_until(value: object, message_count: int) -> int:
@@ -638,9 +709,3 @@ def _clamp_summary_until(value: object, message_count: int) -> int:
     except (TypeError, ValueError):
         parsed = 0
     return max(0, min(parsed, message_count))
-
-
-def _message_range(messages: list[dict], start: int, end: int) -> list[dict]:
-    if end == -1:
-        return messages[start:]
-    return messages[start : end + 1]

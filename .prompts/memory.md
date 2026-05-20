@@ -28,9 +28,10 @@ Defaults are `tenant_id=default`, `user_id=default`, `app=assistant`, `namespace
 | `compactor.py` | `FullContextCompactor`, `RecentWindowCompactor`, `SummaryCompactor`, `LLMSummarizer` |
 | `retriever.py` | `KeywordRetriever` (substring) and `SQLiteFTSRetriever` (FTS5) |
 | `stores/memory_store.py` | `InMemorySessionStore` + `InMemoryMemoryStore` with scope indexes |
-| `stores/sqlite_store.py` | `SQLiteSessionStore` + `SQLiteMemoryStore` (with FTS5 indexing) |
-| `stores/file_store.py` | `FileSessionStore` + `FileMemoryStore` (full-scope JSON files) |
-| `stores/redis_store.py` | `RedisSessionStore` + `RedisMemoryStore` (optional shared backend) |
+| `stores/file_store.py` | `FileSessionStore` + `FileMemoryStore` (scoped meta JSON + append-only JSONL messages) |
+| `stores/sqlite_store.py` | `SQLiteSessionStore` + `SQLiteMemoryStore` (normalized message table + FTS5 memories) |
+| `stores/redis_store.py` | `RedisSessionStore` + `RedisMemoryStore` (Redis v2 shared backend with session TTL) |
+| `stores/postgres_store.py` | `PostgresSessionStore` + `PostgresMemoryStore` (asyncpg service backend) |
 | `stores/__init__.py` | `create_stores(backend)` factory |
 
 `MemoryManager.get_or_create_current_session(...)` provides the common service
@@ -40,12 +41,18 @@ new session when none exists / `new_session=True`.
 ## Configuration
 
 ```bash
-MEMORY_BACKEND=sqlite          # "" | "memory" | "file" | "sqlite" | "redis"
+MEMORY_BACKEND=sqlite          # "" | "memory" | "file" | "sqlite" | "redis" | "postgres"
 MEMORY_SESSION_BACKEND=        # optional; inherits MEMORY_BACKEND when empty
 MEMORY_LONGTERM_BACKEND=       # optional; inherits MEMORY_BACKEND when empty
 MEMORY_DATA_DIR=./data/memory
 MEMORY_REDIS_URL=redis://localhost:6379/0
 MEMORY_REDIS_CLUSTER=false
+MEMORY_REDIS_SESSION_TTL_SECONDS=2592000
+MEMORY_REDIS_REFRESH_TTL_ON_READ=true
+MEMORY_REDIS_MEMORY_TTL_SECONDS=0
+MEMORY_POSTGRES_DSN=
+MEMORY_POSTGRES_MIN_POOL_SIZE=1
+MEMORY_POSTGRES_MAX_POOL_SIZE=10
 MEMORY_NAMESPACE=default
 MEMORY_CONTEXT_STRATEGY=recent # "full" | "recent" | "summary"
 MEMORY_CONTEXT_KEEP_MESSAGES=50
@@ -57,16 +64,16 @@ When `MEMORY_BACKEND=""` (default), the entire system is not initialized — zer
 Backend positioning:
 
 - `memory`: in-process testing and temporary runs; scope indexes avoid scanning unrelated users.
-- `file`: durable local/personal-assistant storage. Files are stored by full scope:
-  `scopes/{tenant_id}/{user_id}/{app}/{namespace}/sessions|memories/{id}.json`.
-- `sqlite`: lightweight local database storage with scope indexes and FTS5; useful for local service tests, not the preferred high-QPS deployment backend.
-- `redis`: Redis v2 service backend. Session metadata is stored separately from append-only message lists, list/detail/context reads avoid full-history work unless requested, and all scope keys use Redis Cluster hash tags. Long-term memory uses bounded ZSET indexes plus the generic `KeywordRetriever`; RediSearch/vector search is intentionally not part of this backend.
+- `file`: durable local/personal-assistant storage. Each session is stored as `sessions/{session_id}/meta.json` plus append-only `messages.jsonl`; memory entries remain one JSON file each.
+- `sqlite`: lightweight local database storage with normalized `sessions` / `session_messages` tables, scope indexes, and FTS5 memories; useful for local advanced use and single-machine tests, not the preferred high-QPS service backend.
+- `redis`: Redis v2 service backend. Session metadata is stored separately from append-only message lists, list/detail/context reads avoid full-history work unless requested, all scope keys use Redis Cluster hash tags, and session meta/messages have TTL by default. Long-term memory uses bounded ZSET indexes plus the generic `KeywordRetriever`; RediSearch/vector search is intentionally not part of this backend.
+- `postgres`: durable service backend using asyncpg, normalized session messages, JSONB metadata/tags, and relational indexes. It is the preferred built-in direction for service long-term memory and complete durable storage; pgvector/semantic search is intentionally left for a later retriever.
 
 SQLite stores serialize access through an async lock per store instance. FTS queries are tokenized and quoted before reaching SQLite so punctuation in user queries does not break search syntax. `MEMORY_CONTEXT_STRATEGY=summary` calls providers with the internal `Message` model, matching normal provider contracts.
 
-SQLite also runs idempotent startup migrations for memory schema columns and indexes. File stores write each record atomically through a temporary file and reject unsafe path segments such as `..` or embedded separators. Redis stores encode all scope/id/tag segments before building keys and use same-slot pipelines/ZSET indexes instead of global scans.
+File stores write metadata and memory records atomically through a temporary file and reject unsafe path segments such as `..` or embedded separators. SQLite and PostgreSQL store session messages separately from session metadata so lists and recent-window loads do not read full transcripts. Redis stores encode all scope/id/tag segments before building keys and use same-slot pipelines/ZSET indexes instead of global scans.
 
-Redis-only is acceptable as an early online deployment choice when resources are limited. It is not the final recommended architecture for complex memory: Redis should own hot sessions and recent windows, while durable audit history and semantic long-term memory can later move behind separate `MEMORY_SESSION_BACKEND` / `MEMORY_LONGTERM_BACKEND` implementations.
+Redis-only is acceptable as an early online deployment choice when resources are limited, but configure Redis persistence and keep `MEMORY_REDIS_SESSION_TTL_SECONDS` enabled to avoid unbounded hot-session growth. A common service deployment can use `MEMORY_SESSION_BACKEND=redis` for hot context sessions and `MEMORY_LONGTERM_BACKEND=postgres` for durable long-term memory. This is backend composition, not Redis/Postgres dual-write session storage.
 
 ## Session Compaction Semantics
 

@@ -185,9 +185,13 @@ class RedisSessionStore(SessionStore):
         *,
         url: str = "redis://localhost:6379/0",
         cluster: bool = False,
+        session_ttl_seconds: int = 30 * 24 * 60 * 60,
+        refresh_ttl_on_read: bool = True,
         client: Any | None = None,
     ) -> None:
         self._redis = client if client is not None else _new_redis_client(url, cluster=cluster)
+        self._session_ttl_seconds = session_ttl_seconds
+        self._refresh_ttl_on_read = refresh_ttl_on_read
 
     async def close(self) -> None:
         close = getattr(self._redis, "aclose", None)
@@ -217,6 +221,8 @@ class RedisSessionStore(SessionStore):
                 app=app,
                 namespace=namespace,
             )
+        if self._refresh_ttl_on_read:
+            await self._refresh_session_ttl(session_id, tenant_id, user_id, app, namespace)
         return meta
 
     async def get_messages(
@@ -232,6 +238,8 @@ class RedisSessionStore(SessionStore):
     ) -> list[dict[str, Any]]:
         key = _session_messages_key(tenant_id, user_id, app, namespace, session_id)
         raw_messages = await self._redis.lrange(key, start, end)
+        if self._refresh_ttl_on_read:
+            await self._refresh_session_ttl(session_id, tenant_id, user_id, app, namespace)
         return [json.loads(raw) for raw in raw_messages]
 
     async def get_recent_messages(
@@ -267,6 +275,8 @@ class RedisSessionStore(SessionStore):
     ) -> int:
         meta_key = _session_meta_key(tenant_id, user_id, app, namespace, session_id)
         value = await self._redis.hget(meta_key, "message_count")
+        if value is not None and self._refresh_ttl_on_read:
+            await self._refresh_session_ttl(session_id, tenant_id, user_id, app, namespace)
         return int(value) if value is not None else 0
 
     async def save(self, session: Session) -> None:
@@ -288,11 +298,17 @@ class RedisSessionStore(SessionStore):
             session.id,
         )
         old_status = await self._redis.hget(meta_key, "status")
+        if not session.messages:
+            existing = await self._redis.hmget(meta_key, "message_count", "last_message_at")
+            if existing and existing[0] is not None:
+                session.message_count = int(existing[0])
+                session.last_message_at = float(existing[1] or 0)
         pipe = self._redis.pipeline()
         pipe.hset(meta_key, mapping=_session_to_meta_hash(session))
         if session.messages:
             pipe.delete(messages_key)
             pipe.rpush(messages_key, *[_dump_message(m) for m in session.messages])
+        self._expire_session_keys(pipe, meta_key, messages_key)
         pipe.zadd(
             _session_index_key(session.tenant_id, session.user_id, session.app, session.namespace),
             {session.id: session.updated_at},
@@ -362,6 +378,7 @@ class RedisSessionStore(SessionStore):
         pipe.hincrby(meta_key, "message_count", len(messages))
         if messages:
             pipe.rpush(messages_key, *[_dump_message(message) for message in messages])
+        self._expire_session_keys(pipe, meta_key, messages_key)
         pipe.zadd(_session_index_key(tenant_id, user_id, app, namespace), {session_id: now})
         pipe.zadd(_session_index_key(tenant_id, user_id, app, namespace, status), {session_id: now})
         await pipe.execute()
@@ -413,6 +430,11 @@ class RedisSessionStore(SessionStore):
                 "metadata": json.dumps(session.metadata, ensure_ascii=False),
                 "updated_at": str(session.updated_at),
             },
+        )
+        self._expire_session_keys(
+            pipe,
+            meta_key,
+            _session_messages_key(tenant_id, user_id, app, namespace, session_id),
         )
         pipe.zadd(_session_index_key(tenant_id, user_id, app, namespace), {session_id: session.updated_at})
         pipe.zadd(
@@ -497,6 +519,30 @@ class RedisSessionStore(SessionStore):
             await self._redis.hgetall(_session_meta_key(tenant_id, user_id, app, namespace, session_id))
         )
 
+    def _expire_session_keys(self, pipe: Any, meta_key: str, messages_key: str) -> None:
+        if self._session_ttl_seconds <= 0:
+            return
+        pipe.expire(meta_key, self._session_ttl_seconds)
+        pipe.expire(messages_key, self._session_ttl_seconds)
+
+    async def _refresh_session_ttl(
+        self,
+        session_id: str,
+        tenant_id: str,
+        user_id: str,
+        app: str,
+        namespace: str,
+    ) -> None:
+        if self._session_ttl_seconds <= 0:
+            return
+        pipe = self._redis.pipeline()
+        self._expire_session_keys(
+            pipe,
+            _session_meta_key(tenant_id, user_id, app, namespace, session_id),
+            _session_messages_key(tenant_id, user_id, app, namespace, session_id),
+        )
+        await pipe.execute()
+
 
 class RedisMemoryStore(MemoryStore):
     """Redis memory store with bounded ZSET index reads."""
@@ -506,9 +552,11 @@ class RedisMemoryStore(MemoryStore):
         *,
         url: str = "redis://localhost:6379/0",
         cluster: bool = False,
+        memory_ttl_seconds: int = 0,
         client: Any | None = None,
     ) -> None:
         self._redis = client if client is not None else _new_redis_client(url, cluster=cluster)
+        self._memory_ttl_seconds = memory_ttl_seconds
 
     async def close(self) -> None:
         close = getattr(self._redis, "aclose", None)
@@ -529,6 +577,8 @@ class RedisMemoryStore(MemoryStore):
         if existing is not None:
             _remove_memory_indexes(pipe, existing)
         pipe.hset(key, mapping=_memory_to_hash(entry))
+        if self._memory_ttl_seconds > 0:
+            pipe.expire(key, self._memory_ttl_seconds)
         _add_memory_indexes(pipe, entry)
         await pipe.execute()
         return entry.id

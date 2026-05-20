@@ -125,7 +125,7 @@ app/
   main.py         # FastAPI app with lifespan + static UI mount
 services/         # optional company/service extensions, loaded by SERVICE_MODULES
 web/index.html    # single-file Web UI
-tests/            # pytest + pytest-asyncio (140 tests)
+tests/            # pytest + pytest-asyncio
 .prompts/         # topical docs (architecture, providers, tools, skills, memory, ...)
 AGENT.md          # progressive-disclosure entry for coding agents
 ```
@@ -136,7 +136,7 @@ Detailed map: [.prompts/architecture.md](.prompts/architecture.md).
 
 ```bash
 uv sync
-uv run pytest                # 140 tests, ~1s
+uv run pytest
 uv run ruff check app tests services
 uv run uvicorn app.main:app --reload
 ```
@@ -147,6 +147,7 @@ Redis memory backend is optional:
 uv sync --extra redis
 MEMORY_BACKEND=redis
 MEMORY_REDIS_URL=redis://localhost:6379/0
+MEMORY_REDIS_SESSION_TTL_SECONDS=2592000
 ```
 
 For Redis Cluster, use cluster mode and the v2 hash-tagged key schema:
@@ -155,6 +156,21 @@ For Redis Cluster, use cluster mode and the v2 hash-tagged key schema:
 MEMORY_BACKEND=redis
 MEMORY_REDIS_URL=redis+cluster://redis-cluster:6379
 MEMORY_REDIS_CLUSTER=true
+```
+
+PostgreSQL memory backend is optional:
+
+```bash
+uv sync --extra postgres
+MEMORY_LONGTERM_BACKEND=postgres
+MEMORY_POSTGRES_DSN=postgresql://user:pass@localhost:5432/mini_agent
+```
+
+Service deployments can compose independent backends without Redis/Postgres session dual-write:
+
+```bash
+MEMORY_SESSION_BACKEND=redis
+MEMORY_LONGTERM_BACKEND=postgres
 ```
 
 CI-like sanity:
