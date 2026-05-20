@@ -22,7 +22,7 @@ from fastapi.staticfiles import StaticFiles
 from . import skills, tools  # noqa: F401  (register tools; load skills package)
 from .api import chat, health, sessions
 from .extensions import include_service_modules
-from .state import init_memory, init_skills
+from .state import close_memory, init_memory, init_skills
 
 logging.basicConfig(
     level=logging.INFO,
@@ -37,7 +37,10 @@ async def lifespan(app: FastAPI):
     mm = init_memory()
     mem_status = f"backend={mm.sessions.__class__.__name__}" if mm else "disabled"
     logger.info("ready: %d skills, %d tools, memory=%s", n, len(tools.REGISTRY.names()), mem_status)
-    yield
+    try:
+        yield
+    finally:
+        await close_memory()
 
 
 app = FastAPI(

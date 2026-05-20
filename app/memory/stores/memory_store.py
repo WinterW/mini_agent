@@ -28,10 +28,70 @@ class InMemorySessionStore:
         user_id: str = "default",
         app: str = "assistant",
         namespace: str = "default",
+        include_messages: bool = True,
     ) -> Session | None:
         async with self._lock:
             session = self._sessions.get(_record_key(tenant_id, user_id, app, namespace, session_id))
-            return deepcopy(session) if session is not None else None
+            if session is None:
+                return None
+            result = deepcopy(session)
+            if not include_messages:
+                result.messages = []
+            return result
+
+    async def get_messages(
+        self,
+        session_id: str,
+        start: int = 0,
+        end: int = -1,
+        *,
+        tenant_id: str = "default",
+        user_id: str = "default",
+        app: str = "assistant",
+        namespace: str = "default",
+    ) -> list[dict]:
+        async with self._lock:
+            session = self._sessions.get(_record_key(tenant_id, user_id, app, namespace, session_id))
+            if session is None:
+                return []
+            return deepcopy(_message_range(session.messages, start, end))
+
+    async def get_recent_messages(
+        self,
+        session_id: str,
+        limit: int,
+        *,
+        tenant_id: str = "default",
+        user_id: str = "default",
+        app: str = "assistant",
+        namespace: str = "default",
+    ) -> list[dict]:
+        if limit <= 0:
+            return []
+        return await self.get_messages(
+            session_id,
+            -limit,
+            -1,
+            tenant_id=tenant_id,
+            user_id=user_id,
+            app=app,
+            namespace=namespace,
+        )
+
+    async def get_message_count(
+        self,
+        session_id: str,
+        *,
+        tenant_id: str = "default",
+        user_id: str = "default",
+        app: str = "assistant",
+        namespace: str = "default",
+    ) -> int:
+        async with self._lock:
+            session = self._sessions.get(_record_key(tenant_id, user_id, app, namespace, session_id))
+            if session is None:
+                return 0
+            return session.message_count or len(session.messages)
 
     async def save(self, session: Session) -> None:
         async with self._lock:
@@ -73,6 +133,32 @@ class InMemorySessionStore:
             _append_to_session(session, messages)
             self._sessions[key] = deepcopy(session)
             self._ids_by_scope.setdefault((tenant_id, user_id, app, namespace), set()).add(session_id)
+            return deepcopy(session)
+
+    async def update_summary(
+        self,
+        session_id: str,
+        summary: str,
+        summary_until: int,
+        *,
+        tenant_id: str = "default",
+        user_id: str = "default",
+        app: str = "assistant",
+        namespace: str = "default",
+    ) -> Session | None:
+        async with self._lock:
+            key = _record_key(tenant_id, user_id, app, namespace, session_id)
+            session = self._sessions.get(key)
+            if session is None:
+                return None
+            incoming_until = _clamp_summary_until(summary_until, len(session.messages))
+            current_until = _clamp_summary_until(session.metadata.get("summary_until", 0), len(session.messages))
+            if current_until >= incoming_until:
+                return deepcopy(session)
+            session.summary = summary
+            session.metadata["summary_until"] = incoming_until
+            session.updated_at = time.time()
+            self._sessions[key] = deepcopy(session)
             return deepcopy(session)
 
     async def list_sessions(
@@ -227,3 +313,17 @@ def _append_to_session(session: Session, messages: list[dict]) -> None:
             if message.get("role") == "user" and message.get("content"):
                 session.title = str(message["content"])[:60]
                 break
+
+
+def _message_range(messages: list[dict], start: int, end: int) -> list[dict]:
+    if end == -1:
+        return messages[start:]
+    return messages[start : end + 1]
+
+
+def _clamp_summary_until(value: object, message_count: int) -> int:
+    try:
+        parsed = int(value)
+    except (TypeError, ValueError):
+        parsed = 0
+    return max(0, min(parsed, message_count))

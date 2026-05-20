@@ -4,12 +4,13 @@ Five independent protocols that can be composed as needed:
 - SessionStore: conversation session persistence
 - MemoryStore: long-term memory persistence
 - Retriever: memory search/retrieval (keyword, vector, hybrid)
-- Compressor: context window compression (truncate, LLM summary)
+- ContextCompactor: session context window compaction
 - MemoryProvider: external memory system adapter (mem0, Letta, etc.)
 """
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from typing import Any, Protocol, runtime_checkable
 
 from .models import MemoryEntry, Session
@@ -27,7 +28,38 @@ class SessionStore(Protocol):
         user_id: str = "default",
         app: str = "assistant",
         namespace: str = "default",
+        include_messages: bool = True,
     ) -> Session | None: ...
+    async def get_messages(
+        self,
+        session_id: str,
+        start: int = 0,
+        end: int = -1,
+        *,
+        tenant_id: str = "default",
+        user_id: str = "default",
+        app: str = "assistant",
+        namespace: str = "default",
+    ) -> list[dict[str, Any]]: ...
+    async def get_recent_messages(
+        self,
+        session_id: str,
+        limit: int,
+        *,
+        tenant_id: str = "default",
+        user_id: str = "default",
+        app: str = "assistant",
+        namespace: str = "default",
+    ) -> list[dict[str, Any]]: ...
+    async def get_message_count(
+        self,
+        session_id: str,
+        *,
+        tenant_id: str = "default",
+        user_id: str = "default",
+        app: str = "assistant",
+        namespace: str = "default",
+    ) -> int: ...
     async def save(self, session: Session) -> None: ...
     async def append_messages(
         self,
@@ -40,6 +72,17 @@ class SessionStore(Protocol):
         namespace: str = "default",
         title: str = "",
     ) -> Session: ...
+    async def update_summary(
+        self,
+        session_id: str,
+        summary: str,
+        summary_until: int,
+        *,
+        tenant_id: str = "default",
+        user_id: str = "default",
+        app: str = "assistant",
+        namespace: str = "default",
+    ) -> Session | None: ...
     async def list_sessions(
         self,
         namespace: str = "default",
@@ -113,15 +156,21 @@ class Retriever(Protocol):
     ) -> list[MemoryEntry]: ...
 
 
-class Compressor(Protocol):
-    """Compress conversation context when it exceeds limits.
+@dataclass
+class CompactedContext:
+    history: list[dict[str, Any]]
+    summary_block: str
+    session: Session
 
-    Returns (kept_messages, summary_of_evicted). summary="" if nothing evicted.
-    """
 
-    async def compress(
-        self, messages: list[dict[str, Any]], max_tokens: int,
-    ) -> tuple[list[dict[str, Any]], str]: ...
+class ContextCompactor(Protocol):
+    """Choose the session context sent to the model and update summary state if needed."""
+
+    async def compact(
+        self,
+        session: Session,
+        store: SessionStore,
+    ) -> CompactedContext: ...
 
 
 @runtime_checkable

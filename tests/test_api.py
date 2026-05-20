@@ -7,9 +7,15 @@ from app.api import chat, health, sessions
 from app.api.chat import ChatRequest, _incoming_messages
 from app.extensions import include_service_modules
 from app.main import app
+from app.memory.compactor import RecentWindowCompactor, SummaryCompactor
 from app.memory.manager import MemoryManager
 from app.memory.models import MemoryEntry
 from app.memory.stores.memory_store import InMemoryMemoryStore, InMemorySessionStore
+
+
+class _ApiSummarizer:
+    async def summarize(self, existing_summary, delta_messages):
+        return "summary"
 
 
 def test_chat_rejects_invalid_max_steps():
@@ -79,6 +85,31 @@ def test_session_api_scope_filters(monkeypatch):
     assert sessions[0]["user_id"] == "u1"
 
 
+def test_session_list_does_not_return_full_messages(monkeypatch):
+    manager = MemoryManager(sessions=InMemorySessionStore(), memories=InMemoryMemoryStore())
+
+    async def setup():
+        session = await manager.create_session(title="chat")
+        await manager.save_turn(
+            session.id,
+            [{"role": "user", "content": f"m{i}"} for i in range(3)],
+        )
+
+    import asyncio
+
+    asyncio.run(setup())
+    monkeypatch.setattr("app.api.sessions.get_memory_manager", lambda: manager)
+
+    client = TestClient(app)
+    resp = client.get("/api/sessions")
+
+    assert resp.status_code == 200
+    sessions = resp.json()["sessions"]
+    assert len(sessions) == 1
+    assert sessions[0]["message_count"] == 3
+    assert sessions[0]["messages"] == []
+
+
 def test_memory_api_scope_filters(monkeypatch):
     manager = MemoryManager(sessions=InMemorySessionStore(), memories=InMemoryMemoryStore())
 
@@ -102,6 +133,63 @@ def test_memory_api_scope_filters(monkeypatch):
     memories = resp.json()["memories"]
     assert len(memories) == 1
     assert memories[0]["user_id"] == "u1"
+
+
+def test_session_detail_returns_full_messages_after_compaction(monkeypatch):
+    manager = MemoryManager(
+        sessions=InMemorySessionStore(),
+        memories=InMemoryMemoryStore(),
+        compactor=SummaryCompactor(_ApiSummarizer(), trigger_messages=10, keep_messages=4),
+    )
+
+    async def setup():
+        await manager.save_turn(
+            "s1",
+            [{"role": "user", "content": f"m{i}"} for i in range(12)],
+        )
+        await manager.load_context("s1")
+
+    import asyncio
+
+    asyncio.run(setup())
+    monkeypatch.setattr("app.api.sessions.get_memory_manager", lambda: manager)
+
+    client = TestClient(app)
+    resp = client.get("/api/sessions/s1")
+
+    assert resp.status_code == 200
+    body = resp.json()
+    assert len(body["messages"]) == 12
+    assert body["summary"]
+    assert body["metadata"]["summary_until"] < len(body["messages"])
+
+
+def test_session_compress_route_recent_strategy_does_not_update_summary(monkeypatch):
+    manager = MemoryManager(
+        sessions=InMemorySessionStore(),
+        memories=InMemoryMemoryStore(),
+        compactor=RecentWindowCompactor(4),
+    )
+
+    async def setup():
+        await manager.save_turn(
+            "s1",
+            [{"role": "user", "content": f"m{i}"} for i in range(12)],
+        )
+
+    import asyncio
+
+    asyncio.run(setup())
+    monkeypatch.setattr("app.api.sessions.get_memory_manager", lambda: manager)
+
+    client = TestClient(app)
+    resp = client.post("/api/sessions/s1/compress")
+
+    assert resp.status_code == 200
+    assert resp.json() == {"message_count": 12, "summary": ""}
+    session = asyncio.run(manager.sessions.get("s1"))
+    assert session is not None
+    assert "summary_until" not in session.metadata
 
 
 def test_zhaopin_service_rejects_client_scope_override(monkeypatch):

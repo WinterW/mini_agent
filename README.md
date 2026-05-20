@@ -11,7 +11,7 @@
 - **Tool calling.** `shell`, `fs_read` / `fs_write` / `fs_list`, `str_replace` / `insert_lines` / `create_file`, `grep` / `find_files`, `http_fetch` ship built-in. Filesystem tools are constrained by `TOOL_WORKSPACE_ROOTS`; `shell` and `http_fetch` have explicit safety switches. Edit tools auto-verify code with lint.
 - **Streaming end-to-end.** SSE from the model all the way to the browser, including token deltas, tool calls, and tool results.
 - **SKILL.md ecosystem.** Drop in any directory of `SKILL.md` files (Claude Code / Cursor / Codex compatible). Skills are listed in the system prompt and loaded on demand by the model. Trust domains and `allowed-tools` provide a sane safety floor.
-- **Session & Memory.** Optional tiered memory system: session persistence (InMemory/SQLite/File), long-term facts retrieval, context compression. File storage is suitable for personal assistants; SQLite is recommended for service-style use.
+- **Session & Memory.** Optional tiered memory system: session persistence (InMemory/File/SQLite/Redis), long-term facts retrieval, context compaction. File/SQLite are suitable for personal assistants and local service tests; Redis v2 is the early online-service backend, with split backends reserved for later mixed storage.
 - **Orchestration layer.** `AgentRunner` + per-scenario `Orchestrator` pattern. Personal assistant owns memory scope server-side; company-specific services can be mounted as optional modules — no core changes.
 - **One-file UI.** `web/index.html` — no build, no framework, with personal assistant mode plus optional service mode.
 - **Docker-first deployment.** Multi-stage `python:3.12-slim` image, `docker compose up -d --build`, optional `--profile ollama` for a self-contained stack.
@@ -117,7 +117,7 @@ app/
   providers/      # OpenAICompat + Anthropic adapters (the only place SDKs are imported)
   tools/          # @tool registry + built-in tools
   skills/         # SKILL.md discovery, registry, and tool surface
-  memory/         # session management, long-term memory, compression (independent package)
+  memory/         # session management, long-term memory, context compaction (independent package)
   api/            # FastAPI routes (SSE chat, sessions/memories, health, skills, tools)
   runner.py       # AgentRunner building block (stateless)
   orchestrator.py # DefaultOrchestrator building block (combines Runner + Memory)
@@ -125,7 +125,7 @@ app/
   main.py         # FastAPI app with lifespan + static UI mount
 services/         # optional company/service extensions, loaded by SERVICE_MODULES
 web/index.html    # single-file Web UI
-tests/            # pytest + pytest-asyncio (101 tests)
+tests/            # pytest + pytest-asyncio (140 tests)
 .prompts/         # topical docs (architecture, providers, tools, skills, memory, ...)
 AGENT.md          # progressive-disclosure entry for coding agents
 ```
@@ -136,9 +136,25 @@ Detailed map: [.prompts/architecture.md](.prompts/architecture.md).
 
 ```bash
 uv sync
-uv run pytest                # 101 tests, ~0.7s
+uv run pytest                # 140 tests, ~1s
 uv run ruff check app tests services
 uv run uvicorn app.main:app --reload
+```
+
+Redis memory backend is optional:
+
+```bash
+uv sync --extra redis
+MEMORY_BACKEND=redis
+MEMORY_REDIS_URL=redis://localhost:6379/0
+```
+
+For Redis Cluster, use cluster mode and the v2 hash-tagged key schema:
+
+```bash
+MEMORY_BACKEND=redis
+MEMORY_REDIS_URL=redis+cluster://redis-cluster:6379
+MEMORY_REDIS_CLUSTER=true
 ```
 
 CI-like sanity:
@@ -159,7 +175,7 @@ curl -fsS http://localhost:8765/healthz
 | `/api/sessions`             | POST   | Create session                              |
 | `/api/sessions/{id}`        | GET    | Get session details                         |
 | `/api/sessions/{id}`        | DELETE | Delete session                              |
-| `/api/sessions/{id}/compress` | POST | Trigger context compression                 |
+| `/api/sessions/{id}/compress` | POST | Run configured session compactor            |
 | `/api/memories`             | GET    | List memories                               |
 | `/api/memories`             | POST   | Add a memory                                |
 | `/api/memories/search`      | POST   | Search memories                             |

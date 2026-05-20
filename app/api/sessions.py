@@ -50,7 +50,12 @@ async def list_sessions(
         app=app,
         status=status,
     )
-    return {"sessions": [s.to_dict() for s in sessions]}
+    items = []
+    for session in sessions:
+        data = session.to_dict()
+        data["messages"] = []
+        items.append(data)
+    return {"sessions": items}
 
 
 @router.post("/api/sessions")
@@ -117,7 +122,7 @@ async def compress_session(
     namespace: str = Query(default="default", min_length=1, max_length=128, pattern=_IDENT_PATTERN),
 ) -> dict:
     mm = _require_memory()
-    s = await mm.sessions.get(
+    s = await mm.compact_session(
         session_id,
         tenant_id=tenant_id,
         user_id=user_id,
@@ -126,9 +131,7 @@ async def compress_session(
     )
     if s is None:
         raise HTTPException(404, "Session not found")
-    await mm._compress_if_needed(s)
-    await mm.sessions.save(s)
-    return {"message_count": len(s.messages), "summary": s.summary}
+    return {"message_count": s.message_count, "summary": s.summary}
 
 
 # ── Memories ─────────────────────────────────────────────────────────

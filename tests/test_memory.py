@@ -3,15 +3,33 @@
 from __future__ import annotations
 
 import pytest
+from pydantic import ValidationError
 
 from app.agent.messages import Event, Message
-from app.memory.compressor import SummaryCompressor, TruncateCompressor
+from app.config import Settings
+from app.memory.compactor import (
+    FullContextCompactor,
+    LLMSummarizer,
+    RecentWindowCompactor,
+    SummaryCompactor,
+)
 from app.memory.manager import MemoryManager
 from app.memory.models import MemoryEntry, Session
 from app.memory.retriever import KeywordRetriever
 from app.memory.stores.file_store import FileMemoryStore, FileSessionStore
 from app.memory.stores.memory_store import InMemoryMemoryStore, InMemorySessionStore
 from app.memory.stores.sqlite_store import SQLiteMemoryStore, SQLiteSessionStore
+
+
+def _fake_redis():
+    fakeredis = pytest.importorskip("fakeredis.aioredis")
+    return fakeredis.FakeRedis(decode_responses=True)
+
+
+def _cluster_tag(key: str) -> str:
+    start = key.index("{")
+    end = key.index("}", start)
+    return key[start : end + 1]
 
 # ── Models ───────────────────────────────────────────────────────────
 
@@ -329,6 +347,317 @@ class TestFileStores:
         assert [m.id for m in memories] == ["good"]
 
 
+# ── Redis Store ──────────────────────────────────────────────────────
+
+class TestRedisStores:
+    @pytest.fixture
+    def redis_client(self):
+        return _fake_redis()
+
+    @pytest.fixture
+    def session_store(self, redis_client):
+        from app.memory.stores.redis_store import RedisSessionStore
+
+        return RedisSessionStore(client=redis_client)
+
+    @pytest.fixture
+    def memory_store(self, redis_client):
+        from app.memory.stores.redis_store import RedisMemoryStore
+
+        return RedisMemoryStore(client=redis_client)
+
+    async def test_session_crud_and_scope_isolation(self, session_store):
+        await session_store.save(Session(id="shared", tenant_id="t1", user_id="u1", app="job", title="u1"))
+        await session_store.save(Session(id="shared", tenant_id="t1", user_id="u2", app="job", title="u2"))
+
+        u1 = await session_store.get("shared", tenant_id="t1", user_id="u1", app="job")
+        u2 = await session_store.get("shared", tenant_id="t1", user_id="u2", app="job")
+        wrong_scope = await session_store.get("shared", tenant_id="t1", user_id="u3", app="job")
+
+        assert u1 is not None
+        assert u2 is not None
+        assert wrong_scope is None
+        assert u1.title == "u1"
+        assert u2.title == "u2"
+
+        sessions = await session_store.list_sessions(tenant_id="t1", user_id="u1", app="job")
+        assert [s.id for s in sessions] == ["shared"]
+        assert await session_store.delete("shared", tenant_id="t1", user_id="u1", app="job") is True
+        assert await session_store.get("shared", tenant_id="t1", user_id="u1", app="job") is None
+        assert await session_store.get("shared", tenant_id="t1", user_id="u2", app="job") is not None
+
+    async def test_append_messages_concurrently(self, session_store):
+        import asyncio
+
+        async def append_one(i: int):
+            await session_store.append_messages(
+                "s1",
+                [{"role": "user", "content": f"m{i}"}],
+                tenant_id="t1",
+                user_id="u1",
+                app="job",
+            )
+
+        await asyncio.gather(*(append_one(i) for i in range(20)))
+
+        session = await session_store.get("s1", tenant_id="t1", user_id="u1", app="job")
+        assert session is not None
+        contents = [m["content"] for m in session.messages]
+        assert sorted(contents, key=lambda value: int(value[1:])) == [
+            f"m{i}" for i in range(20)
+        ]
+
+    async def test_session_meta_and_messages_are_split(self, session_store, redis_client):
+        await session_store.append_messages(
+            "s1",
+            [{"role": "user", "content": f"m{i}"} for i in range(100)],
+            tenant_id="t1",
+            user_id="u1",
+            app="job",
+        )
+
+        listed = await session_store.list_sessions(tenant_id="t1", user_id="u1", app="job")
+        meta = await session_store.get("s1", tenant_id="t1", user_id="u1", app="job", include_messages=False)
+        full = await session_store.get("s1", tenant_id="t1", user_id="u1", app="job")
+        recent = await session_store.get_recent_messages("s1", 50, tenant_id="t1", user_id="u1", app="job")
+
+        assert listed[0].messages == []
+        assert meta is not None
+        assert meta.messages == []
+        assert meta.message_count == 100
+        assert full is not None
+        assert len(full.messages) == 100
+        assert [m["content"] for m in recent] == [f"m{i}" for i in range(50, 100)]
+
+        keys = await redis_client.keys("*")
+        meta_keys = [key for key in keys if ":session:meta:" in key]
+        message_keys = [key for key in keys if ":session:messages:" in key]
+        assert len(meta_keys) == 1
+        assert len(message_keys) == 1
+        assert "messages" not in await redis_client.hgetall(meta_keys[0])
+        assert await redis_client.llen(message_keys[0]) == 100
+
+    async def test_list_sessions_fills_limit_after_status_filter(self, session_store):
+        now = 1000.0
+        for i in range(8):
+            await session_store.save(
+                Session(
+                    id=f"s{i}",
+                    tenant_id="t1",
+                    user_id="u1",
+                    app="job",
+                    status="archived" if i % 2 == 0 else "active",
+                    updated_at=now + i,
+                )
+            )
+
+        sessions = await session_store.list_sessions(
+            tenant_id="t1",
+            user_id="u1",
+            app="job",
+            limit=3,
+            status="active",
+        )
+
+        assert len(sessions) == 3
+        assert all(s.status == "active" for s in sessions)
+
+    async def test_summary_update_contract(self, session_store):
+        await session_store.save(
+            Session(
+                id="s1",
+                messages=[{"role": "user", "content": f"m{i}"} for i in range(6)],
+                summary="old",
+                metadata={"summary_until": 1, "other": "value"},
+            )
+        )
+
+        updated = await session_store.update_summary("s1", "new", 3)
+        stale = await session_store.update_summary("s1", "stale", 2)
+
+        assert updated is not None
+        assert stale is not None
+        assert stale.summary == "new"
+        assert stale.metadata["summary_until"] == 3
+        assert stale.metadata["other"] == "value"
+        loaded = await session_store.get("s1")
+        assert loaded is not None
+        assert len(loaded.messages) == 6
+
+    async def test_memory_crud_replace_indexes_and_scope_isolation(self, memory_store):
+        await memory_store.add(
+            MemoryEntry(
+                id="m1",
+                tenant_id="t1",
+                user_id="u1",
+                app="job",
+                kind="old-kind",
+                tags=["old-tag"],
+                content="old",
+            )
+        )
+        await memory_store.add(
+            MemoryEntry(
+                id="m1",
+                tenant_id="t1",
+                user_id="u1",
+                app="job",
+                kind="new-kind",
+                tags=["new-tag"],
+                content="new",
+            )
+        )
+        await memory_store.add(
+            MemoryEntry(id="m1", tenant_id="t1", user_id="u2", app="job", content="other")
+        )
+
+        old_kind = await memory_store.list_memories(kind="old-kind", tenant_id="t1", user_id="u1", app="job")
+        old_tag = await memory_store.list_memories(tags=["old-tag"], tenant_id="t1", user_id="u1", app="job")
+        new_kind = await memory_store.list_memories(kind="new-kind", tenant_id="t1", user_id="u1", app="job")
+        u2 = await memory_store.get("m1", tenant_id="t1", user_id="u2", app="job")
+
+        assert old_kind == []
+        assert old_tag == []
+        assert [m.content for m in new_kind] == ["new"]
+        assert u2 is not None
+        assert u2.content == "other"
+
+        assert await memory_store.delete("m1", tenant_id="t1", user_id="u1", app="job") is True
+        assert await memory_store.get("m1", tenant_id="t1", user_id="u1", app="job") is None
+        assert await memory_store.get("m1", tenant_id="t1", user_id="u2", app="job") is not None
+
+    async def test_key_segments_are_encoded_not_pattern_scanned(self, session_store, memory_store, redis_client):
+        scope = {
+            "tenant_id": "tenant:1",
+            "user_id": "user*1",
+            "app": "job/service",
+            "namespace": "space name",
+        }
+        await session_store.append_messages(
+            "s:1*",
+            [{"role": "user", "content": "hello"}],
+            **scope,
+        )
+        await memory_store.add(MemoryEntry(id="m:1*", content="memory", **scope))
+
+        assert await session_store.get("s:1*", **scope) is not None
+        assert await memory_store.get("m:1*", **scope) is not None
+        assert await session_store.get(
+            "s:1*",
+            tenant_id="tenant",
+            user_id="1",
+            app="job",
+            namespace="space name",
+        ) is None
+        keys = await redis_client.keys("*")
+        assert all("user*1" not in key for key in keys)
+        assert all("job/service" not in key for key in keys)
+        assert all("s:1*" not in key for key in keys)
+
+    async def test_cluster_hash_tag_is_shared_within_scope(self, session_store, memory_store, redis_client):
+        scope = {"tenant_id": "t1", "user_id": "u1", "app": "job", "namespace": "n1"}
+        await session_store.append_messages("s1", [{"role": "user", "content": "hello"}], **scope)
+        await memory_store.add(MemoryEntry(id="m1", content="memory", **scope))
+
+        keys = await redis_client.keys("*")
+        scoped_keys = [
+            key for key in keys
+            if ":session:" in key or ":memory:" in key
+        ]
+        tags = {_cluster_tag(key) for key in scoped_keys}
+
+        assert len(tags) == 1
+        assert next(iter(tags)).startswith("{ma:")
+
+    async def test_memory_list_uses_bounded_zset_pages(self, memory_store, redis_client, monkeypatch):
+        original_zrevrange = redis_client.zrevrange
+
+        async def bounded_zrevrange(name, start, end, *args, **kwargs):
+            assert end != -1
+            return await original_zrevrange(name, start, end, *args, **kwargs)
+
+        monkeypatch.setattr(redis_client, "zrevrange", bounded_zrevrange)
+
+        for i in range(20):
+            await memory_store.add(MemoryEntry(id=f"m{i}", content=f"memory {i}"))
+
+        entries = await memory_store.list_memories(limit=3)
+
+        assert len(entries) == 3
+
+
+# ── Session Store Summary Contract ───────────────────────────────────
+
+class TestSessionStoreSummaryUpdate:
+    @pytest.fixture(params=["memory", "file", "sqlite", "redis"])
+    def session_store(self, request, tmp_path):
+        if request.param == "memory":
+            return InMemorySessionStore()
+        if request.param == "file":
+            return FileSessionStore(tmp_path / "file_store")
+        if request.param == "redis":
+            from app.memory.stores.redis_store import RedisSessionStore
+
+            return RedisSessionStore(client=_fake_redis())
+        return SQLiteSessionStore(tmp_path / "test.db")
+
+    async def test_update_summary_updates_only_summary_fields(self, session_store):
+        session = Session(
+            id="s1",
+            title="title",
+            status="active",
+            messages=[{"role": "user", "content": f"m{i}"} for i in range(6)],
+            summary="old",
+            metadata={"summary_until": 1, "other": "value"},
+        )
+        await session_store.save(session)
+
+        updated = await session_store.update_summary("s1", "new", 3)
+
+        assert updated is not None
+        assert updated.summary == "new"
+        assert updated.metadata["summary_until"] == 3
+        assert updated.metadata["other"] == "value"
+        assert updated.title == "title"
+        assert updated.status == "active"
+        loaded = await session_store.get("s1")
+        assert loaded is not None
+        assert [m["content"] for m in loaded.messages] == [f"m{i}" for i in range(6)]
+
+    async def test_update_summary_is_scope_isolated(self, session_store):
+        await session_store.save(Session(id="s1", tenant_id="t1", user_id="u1", app="job"))
+
+        updated = await session_store.update_summary(
+            "s1",
+            "new",
+            1,
+            tenant_id="t1",
+            user_id="u2",
+            app="job",
+        )
+
+        assert updated is None
+        original = await session_store.get("s1", tenant_id="t1", user_id="u1", app="job")
+        assert original is not None
+        assert original.summary == ""
+
+    async def test_update_summary_does_not_regress_summary_until(self, session_store):
+        await session_store.save(
+            Session(
+                id="s1",
+                messages=[{"role": "user", "content": f"m{i}"} for i in range(6)],
+                summary="newer",
+                metadata={"summary_until": 4},
+            )
+        )
+
+        updated = await session_store.update_summary("s1", "older", 2)
+
+        assert updated is not None
+        assert updated.summary == "newer"
+        assert updated.metadata["summary_until"] == 4
+
+
 # ── Retriever ────────────────────────────────────────────────────────
 
 class TestKeywordRetriever:
@@ -351,49 +680,110 @@ class TestKeywordRetriever:
         assert len(results) == 1
 
 
-# ── Compressor ───────────────────────────────────────────────────────
+# ── Context Compactors ────────────────────────────────────────────────
 
-class TestTruncateCompressor:
-    async def test_no_compression_needed(self):
-        comp = TruncateCompressor()
-        msgs = [
-            {"role": "system", "content": "You are helpful"},
-            {"role": "user", "content": "Hello"},
-            {"role": "assistant", "content": "Hi!"},
-        ]
-        kept, summary = await comp.compress(msgs, 10000)
-        assert len(kept) == 3
-        assert summary == ""
+class TestContextCompactors:
+    async def test_full_strategy_returns_complete_history(self):
+        session = Session(id="s1", messages=[{"role": "user", "content": f"m{i}"} for i in range(6)])
+        result = await FullContextCompactor().compact(session, InMemorySessionStore())
+        assert [m["content"] for m in result.history] == [f"m{i}" for i in range(6)]
+        assert result.summary_block == ""
 
-    async def test_compression_evicts_old(self):
-        comp = TruncateCompressor()
-        msgs = [{"role": "system", "content": "sys"}]
-        for i in range(20):
-            msgs.append({"role": "user", "content": f"message {i} " + "x" * 100})
-            msgs.append({"role": "assistant", "content": f"reply {i} " + "y" * 100})
+    async def test_recent_strategy_returns_recent_window_only(self):
+        session = Session(id="s1", messages=[{"role": "user", "content": f"m{i}"} for i in range(6)])
+        result = await RecentWindowCompactor(3).compact(session, InMemorySessionStore())
+        assert [m["content"] for m in result.history] == ["m3", "m4", "m5"]
+        assert result.summary_block == ""
 
-        kept, summary = await comp.compress(msgs, 500)
-        assert len(kept) < len(msgs)
-        assert summary != ""
-        assert kept[0]["role"] == "system"
-
-
-class TestSummaryCompressor:
-    async def test_uses_message_objects_for_provider(self):
+    async def test_llm_summarizer_uses_message_objects_and_full_delta_for_provider(self):
         class Provider:
             async def stream(self, messages, tools):
                 assert all(isinstance(m, Message) for m in messages)
+                assert "old summary" in messages[1].content
+                assert "message 0" in messages[1].content
+                assert "message 9" in messages[1].content
                 yield Event("token", {"text": "short summary"})
                 yield Event("done", None)
 
-        comp = SummaryCompressor(Provider())
+        summarizer = LLMSummarizer(Provider())
         msgs = [{"role": "user", "content": f"message {i} " + "x" * 200} for i in range(10)]
-        kept, summary = await comp.compress(msgs, 50)
-        assert kept
+        summary = await summarizer.summarize("old summary", msgs)
         assert summary == "short summary"
+
+    async def test_summary_strategy_does_not_advance_when_summarizer_fails(self):
+        class FailingSummarizer:
+            async def summarize(self, existing_summary, delta_messages):
+                raise RuntimeError("boom")
+
+        store = InMemorySessionStore()
+        session = Session(id="s1", messages=[{"role": "user", "content": f"m{i}"} for i in range(12)])
+        await store.save(session)
+
+        result = await SummaryCompactor(
+            FailingSummarizer(),
+            trigger_messages=10,
+            keep_messages=4,
+        ).compact(session, store)
+        loaded = await store.get("s1")
+
+        assert loaded is not None
+        assert loaded.summary == ""
+        assert "summary_until" not in loaded.metadata
+        assert [m["content"] for m in result.history] == [f"m{i}" for i in range(8, 12)]
+
+
+# ── Config ───────────────────────────────────────────────────────────
+
+class TestMemoryConfig:
+    def test_context_config_defaults_to_recent(self):
+        settings = Settings()
+        assert settings.MEMORY_CONTEXT_STRATEGY == "recent"
+        assert settings.MEMORY_CONTEXT_KEEP_MESSAGES == 50
+
+    def test_summary_config_accepts_trigger_greater_than_keep(self):
+        settings = Settings(
+            MEMORY_CONTEXT_STRATEGY="summary",
+            MEMORY_SUMMARY_TRIGGER_MESSAGES=10,
+            MEMORY_CONTEXT_KEEP_MESSAGES=3,
+        )
+        assert settings.MEMORY_CONTEXT_STRATEGY == "summary"
+        assert settings.MEMORY_SUMMARY_TRIGGER_MESSAGES == 10
+        assert settings.MEMORY_CONTEXT_KEEP_MESSAGES == 3
+
+    def test_config_rejects_invalid_strategy(self):
+        with pytest.raises(ValidationError):
+            Settings(MEMORY_CONTEXT_STRATEGY="truncate")
+
+    def test_summary_config_rejects_trigger_not_greater_than_keep(self):
+        with pytest.raises(ValidationError):
+            Settings(
+                MEMORY_CONTEXT_STRATEGY="summary",
+                MEMORY_SUMMARY_TRIGGER_MESSAGES=3,
+                MEMORY_CONTEXT_KEEP_MESSAGES=3,
+            )
+
+    def test_summary_config_rejects_keep_less_than_one(self):
+        with pytest.raises(ValidationError):
+            Settings(MEMORY_CONTEXT_KEEP_MESSAGES=0)
+
+    def test_create_stores_supports_redis_backend(self, monkeypatch):
+        from app.memory.stores import create_stores, redis_store
+
+        monkeypatch.setattr(redis_store, "_new_redis_client", lambda _url, **_kwargs: _fake_redis())
+
+        sessions, memories = create_stores("redis", redis_url="redis://example/0")
+
+        assert sessions.__class__.__name__ == "RedisSessionStore"
+        assert memories.__class__.__name__ == "RedisMemoryStore"
 
 
 # ── Manager ──────────────────────────────────────────────────────────
+
+class _SimpleSummarizer:
+    async def summarize(self, existing_summary, delta_messages):
+        delta = ",".join(m["content"] for m in delta_messages)
+        return f"{existing_summary}|{delta}" if existing_summary else delta
+
 
 class TestMemoryManager:
     @pytest.fixture
@@ -402,8 +792,7 @@ class TestMemoryManager:
             sessions=InMemorySessionStore(),
             memories=InMemoryMemoryStore(),
             retriever=KeywordRetriever(InMemoryMemoryStore()),
-            compressor=TruncateCompressor(),
-            max_context_messages=10,
+            compactor=FullContextCompactor(),
         )
 
     async def test_create_session(self, manager):
@@ -451,7 +840,7 @@ class TestMemoryManager:
             sessions=InMemorySessionStore(),
             memories=InMemoryMemoryStore(),
             retriever=KeywordRetriever(InMemoryMemoryStore()),
-            compressor=None,
+            compactor=FullContextCompactor(),
         )
 
         async def save_one(i: int):
@@ -467,3 +856,210 @@ class TestMemoryManager:
         session = await manager.sessions.get("s1", tenant_id="t1", user_id="u1", app="job")
         assert session is not None
         assert len(session.messages) == 20
+
+    async def test_summarizer_receives_complete_delta_without_repeats(self):
+        class RecordingSummarizer:
+            def __init__(self):
+                self.calls = []
+
+            async def summarize(self, existing_summary, delta_messages):
+                self.calls.append((existing_summary, [m["content"] for m in delta_messages]))
+                delta = ",".join(m["content"] for m in delta_messages)
+                return f"{existing_summary}|{delta}" if existing_summary else delta
+
+        summarizer = RecordingSummarizer()
+        manager = MemoryManager(
+            sessions=InMemorySessionStore(),
+            memories=InMemoryMemoryStore(),
+            compactor=SummaryCompactor(summarizer, trigger_messages=10, keep_messages=4),
+        )
+
+        await manager.save_turn("s1", [{"role": "user", "content": f"m{i}"} for i in range(12)])
+        await manager.load_context("s1")
+        await manager.save_turn("s1", [{"role": "user", "content": f"m{i}"} for i in range(12, 22)])
+        await manager.load_context("s1")
+
+        assert summarizer.calls == [
+            ("", [f"m{i}" for i in range(8)]),
+            ("m0,m1,m2,m3,m4,m5,m6,m7", [f"m{i}" for i in range(8, 18)]),
+        ]
+
+    async def test_load_context_summary_update_does_not_overwrite_concurrent_append(self):
+        import asyncio
+
+        class BlockingSummarizer:
+            def __init__(self):
+                self.started = asyncio.Event()
+                self.release = asyncio.Event()
+
+            async def summarize(self, existing_summary, delta_messages):
+                self.started.set()
+                await self.release.wait()
+                return "summary"
+
+        summarizer = BlockingSummarizer()
+        manager = MemoryManager(
+            sessions=InMemorySessionStore(),
+            memories=InMemoryMemoryStore(),
+            compactor=SummaryCompactor(summarizer, trigger_messages=10, keep_messages=4),
+        )
+        await manager.save_turn("s1", [{"role": "user", "content": f"m{i}"} for i in range(12)])
+
+        load_task = asyncio.create_task(manager.load_context("s1"))
+        await summarizer.started.wait()
+        await manager.save_turn("s1", [{"role": "user", "content": "new"}])
+        summarizer.release.set()
+        await load_task
+
+        session = await manager.sessions.get("s1")
+        assert session is not None
+        assert [m["content"] for m in session.messages] == [f"m{i}" for i in range(12)] + ["new"]
+        assert session.metadata["summary_until"] == 8
+
+    async def test_compaction_keeps_full_history_and_loads_summary_plus_recent(self):
+        manager = MemoryManager(
+            sessions=InMemorySessionStore(),
+            memories=InMemoryMemoryStore(),
+            compactor=SummaryCompactor(_SimpleSummarizer(), trigger_messages=10, keep_messages=4),
+        )
+        await manager.save_turn(
+            "s1",
+            [{"role": "user", "content": f"m{i}"} for i in range(12)],
+        )
+
+        session = await manager.sessions.get("s1")
+        assert session is not None
+        assert len(session.messages) == 12
+        assert session.summary == ""
+        assert "summary_until" not in session.metadata
+
+        history, memory_block = await manager.load_context("s1")
+        loaded = await manager.sessions.get("s1")
+
+        assert loaded is not None
+        assert "[SESSION SUMMARY]" in memory_block
+        assert loaded.metadata["summary_until"] == 8
+        assert len(loaded.messages) == 12
+        assert history == loaded.messages[8:]
+
+    async def test_compaction_summary_until_advances_without_context_gap(self):
+        manager = MemoryManager(
+            sessions=InMemorySessionStore(),
+            memories=InMemoryMemoryStore(),
+            compactor=SummaryCompactor(_SimpleSummarizer(), trigger_messages=10, keep_messages=4),
+        )
+        await manager.save_turn(
+            "s1",
+            [{"role": "user", "content": f"m{i}"} for i in range(12)],
+        )
+        await manager.load_context("s1")
+        first = await manager.sessions.get("s1")
+        assert first is not None
+        first_until = first.metadata["summary_until"]
+        assert first_until == 8
+
+        await manager.save_turn(
+            "s1",
+            [{"role": "user", "content": f"m{i}"} for i in range(12, 15)],
+        )
+        await manager.load_context("s1")
+        second = await manager.sessions.get("s1")
+        assert second is not None
+        second_until = second.metadata["summary_until"]
+        assert second_until == first_until
+
+        await manager.save_turn(
+            "s1",
+            [{"role": "user", "content": f"m{i}"} for i in range(15, 22)],
+        )
+
+        history, memory_block = await manager.load_context("s1")
+        second = await manager.sessions.get("s1")
+        assert second is not None
+        second_until = second.metadata["summary_until"]
+        assert second_until > first_until
+        covered = second.messages[:second_until] + history
+        assert [m["content"] for m in covered] == [f"m{i}" for i in range(22)]
+        assert "[SESSION SUMMARY]" in memory_block
+
+    async def test_load_context_compacts_unsummarized_tail_when_needed(self):
+        manager = MemoryManager(
+            sessions=InMemorySessionStore(),
+            memories=InMemoryMemoryStore(),
+            compactor=SummaryCompactor(_SimpleSummarizer(), trigger_messages=10, keep_messages=4),
+        )
+        session = Session(
+            id="s1",
+            messages=[{"role": "user", "content": f"m{i}"} for i in range(12)],
+            summary="summary for m0 and m1",
+            metadata={"summary_until": 2},
+        )
+        await manager.sessions.save(session)
+
+        history, memory_block = await manager.load_context("s1")
+        loaded = await manager.sessions.get("s1")
+
+        assert loaded is not None
+        assert loaded.metadata["summary_until"] > 2
+        assert len(loaded.messages) == 12
+        assert history == loaded.messages[loaded.metadata["summary_until"]:]
+        assert "[SESSION SUMMARY]" in memory_block
+
+    async def test_long_message_does_not_trigger_by_size(self):
+        manager = MemoryManager(
+            sessions=InMemorySessionStore(),
+            memories=InMemoryMemoryStore(),
+            compactor=SummaryCompactor(_SimpleSummarizer(), trigger_messages=10, keep_messages=4),
+        )
+        await manager.save_turn(
+            "s1",
+            [
+                {"role": "user", "content": "old " + "x" * 45000},
+                {"role": "assistant", "content": "recent"},
+            ],
+        )
+
+        session = await manager.sessions.get("s1")
+        assert session is not None
+        assert len(session.messages) == 2
+        assert session.summary == ""
+        assert "summary_until" not in session.metadata
+
+    async def test_small_session_does_not_compact(self):
+        manager = MemoryManager(
+            sessions=InMemorySessionStore(),
+            memories=InMemoryMemoryStore(),
+            compactor=SummaryCompactor(_SimpleSummarizer(), trigger_messages=10, keep_messages=4),
+        )
+        await manager.save_turn(
+            "s1",
+            [
+                {"role": "user", "content": "hello"},
+                {"role": "assistant", "content": "hi"},
+            ],
+        )
+
+        session = await manager.sessions.get("s1")
+        assert session is not None
+        assert session.summary == ""
+        assert session.metadata.get("summary_until") in (None, 0)
+
+    async def test_summary_and_long_term_memories_share_memory_block(self):
+        memory_store = InMemoryMemoryStore()
+        manager = MemoryManager(
+            sessions=InMemorySessionStore(),
+            memories=memory_store,
+            retriever=KeywordRetriever(memory_store),
+            compactor=SummaryCompactor(_SimpleSummarizer(), trigger_messages=10, keep_messages=4),
+        )
+        await manager.save_turn(
+            "s1",
+            [{"role": "user", "content": f"m{i} dark mode"} for i in range(12)],
+        )
+        await manager.add_memory(MemoryEntry(content="User likes dark mode", kind="preference"))
+
+        _history, memory_block = await manager.load_context("s1", "dark mode")
+
+        assert "[SESSION SUMMARY]" in memory_block
+        assert "[MEMORIES]" in memory_block
+        assert "User likes dark mode" in memory_block

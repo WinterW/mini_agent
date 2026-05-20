@@ -137,6 +137,7 @@ class SQLiteSessionStore:
         user_id: str = "default",
         app: str = "assistant",
         namespace: str = "default",
+        include_messages: bool = True,
     ) -> Session | None:
         def _do() -> Session | None:
             row = self._conn.execute(
@@ -146,7 +147,80 @@ class SQLiteSessionStore:
             ).fetchone()
             if not row:
                 return None
-            return _row_to_session(row)
+            session = _row_to_session(row)
+            if not include_messages:
+                session.messages = []
+            return session
+        async with self._lock:
+            return await asyncio.to_thread(_do)
+
+    async def get_messages(
+        self,
+        session_id: str,
+        start: int = 0,
+        end: int = -1,
+        *,
+        tenant_id: str = "default",
+        user_id: str = "default",
+        app: str = "assistant",
+        namespace: str = "default",
+    ) -> list[dict]:
+        def _do() -> list[dict]:
+            row = self._conn.execute(
+                """SELECT messages FROM sessions
+                   WHERE id=? AND tenant_id=? AND user_id=? AND app=? AND namespace=?""",
+                (session_id, tenant_id, user_id, app, namespace),
+            ).fetchone()
+            if not row:
+                return []
+            messages = json.loads(row["messages"])
+            return _message_range(messages, start, end)
+        async with self._lock:
+            return await asyncio.to_thread(_do)
+
+    async def get_recent_messages(
+        self,
+        session_id: str,
+        limit: int,
+        *,
+        tenant_id: str = "default",
+        user_id: str = "default",
+        app: str = "assistant",
+        namespace: str = "default",
+    ) -> list[dict]:
+        if limit <= 0:
+            return []
+        return await self.get_messages(
+            session_id,
+            -limit,
+            -1,
+            tenant_id=tenant_id,
+            user_id=user_id,
+            app=app,
+            namespace=namespace,
+        )
+
+    async def get_message_count(
+        self,
+        session_id: str,
+        *,
+        tenant_id: str = "default",
+        user_id: str = "default",
+        app: str = "assistant",
+        namespace: str = "default",
+    ) -> int:
+        def _do() -> int:
+            row = self._conn.execute(
+                """SELECT message_count, messages FROM sessions
+                   WHERE id=? AND tenant_id=? AND user_id=? AND app=? AND namespace=?""",
+                (session_id, tenant_id, user_id, app, namespace),
+            ).fetchone()
+            if not row:
+                return 0
+            count = int(row["message_count"])
+            if count:
+                return count
+            return len(json.loads(row["messages"]))
         async with self._lock:
             return await asyncio.to_thread(_do)
 
@@ -209,6 +283,54 @@ class SQLiteSessionStore:
                 )
             _append_to_session(session, messages)
             self._save_unlocked(session)
+            return session
+
+        async with self._lock:
+            return await asyncio.to_thread(_do)
+
+    async def update_summary(
+        self,
+        session_id: str,
+        summary: str,
+        summary_until: int,
+        *,
+        tenant_id: str = "default",
+        user_id: str = "default",
+        app: str = "assistant",
+        namespace: str = "default",
+    ) -> Session | None:
+        def _do() -> Session | None:
+            row = self._conn.execute(
+                """SELECT * FROM sessions
+                   WHERE id=? AND tenant_id=? AND user_id=? AND app=? AND namespace=?""",
+                (session_id, tenant_id, user_id, app, namespace),
+            ).fetchone()
+            if row is None:
+                return None
+            session = _row_to_session(row)
+            incoming_until = _clamp_summary_until(summary_until, len(session.messages))
+            current_until = _clamp_summary_until(session.metadata.get("summary_until", 0), len(session.messages))
+            if current_until >= incoming_until:
+                return session
+            session.summary = summary
+            session.metadata["summary_until"] = incoming_until
+            session.updated_at = time.time()
+            self._conn.execute(
+                """UPDATE sessions
+                   SET summary=?, metadata=?, updated_at=?
+                   WHERE id=? AND tenant_id=? AND user_id=? AND app=? AND namespace=?""",
+                (
+                    session.summary,
+                    json.dumps(session.metadata, ensure_ascii=False),
+                    session.updated_at,
+                    session.id,
+                    session.tenant_id,
+                    session.user_id,
+                    session.app,
+                    session.namespace,
+                ),
+            )
+            self._conn.commit()
             return session
 
         async with self._lock:
@@ -508,3 +630,17 @@ def _append_to_session(session: Session, messages: list[dict]) -> None:
             if message.get("role") == "user" and message.get("content"):
                 session.title = str(message["content"])[:60]
                 break
+
+
+def _clamp_summary_until(value: object, message_count: int) -> int:
+    try:
+        parsed = int(value)
+    except (TypeError, ValueError):
+        parsed = 0
+    return max(0, min(parsed, message_count))
+
+
+def _message_range(messages: list[dict], start: int, end: int) -> list[dict]:
+    if end == -1:
+        return messages[start:]
+    return messages[start : end + 1]

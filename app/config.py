@@ -5,6 +5,7 @@ from __future__ import annotations
 from functools import lru_cache
 from pathlib import Path
 
+from pydantic import field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -38,10 +39,15 @@ class Settings(BaseSettings):
     SKILL_MAX_INITIAL_LIST: int = 80
 
     MEMORY_BACKEND: str = ""
+    MEMORY_SESSION_BACKEND: str = ""
+    MEMORY_LONGTERM_BACKEND: str = ""
     MEMORY_DATA_DIR: str = "./data/memory"
     MEMORY_NAMESPACE: str = "default"
-    MEMORY_MAX_CONTEXT_MESSAGES: int = 50
-    MEMORY_COMPRESSOR: str = "truncate"
+    MEMORY_CONTEXT_STRATEGY: str = "recent"
+    MEMORY_CONTEXT_KEEP_MESSAGES: int = 50
+    MEMORY_SUMMARY_TRIGGER_MESSAGES: int = 120
+    MEMORY_REDIS_URL: str = "redis://localhost:6379/0"
+    MEMORY_REDIS_CLUSTER: bool = False
 
     SERVICE_MODULES: str = ""
 
@@ -79,6 +85,25 @@ class Settings(BaseSettings):
     @property
     def service_modules(self) -> list[str]:
         return [s.strip() for s in self.SERVICE_MODULES.split(",") if s.strip()]
+
+    @field_validator("MEMORY_CONTEXT_STRATEGY")
+    @classmethod
+    def validate_memory_context_strategy(cls, value: str) -> str:
+        normalized = value.strip().lower()
+        if normalized not in {"full", "recent", "summary"}:
+            raise ValueError("MEMORY_CONTEXT_STRATEGY must be one of: full, recent, summary")
+        return normalized
+
+    @model_validator(mode="after")
+    def validate_memory_context_config(self) -> Settings:
+        if self.MEMORY_CONTEXT_KEEP_MESSAGES < 1:
+            raise ValueError("MEMORY_CONTEXT_KEEP_MESSAGES must be >= 1")
+        if (
+            self.MEMORY_CONTEXT_STRATEGY == "summary"
+            and self.MEMORY_SUMMARY_TRIGGER_MESSAGES <= self.MEMORY_CONTEXT_KEEP_MESSAGES
+        ):
+            raise ValueError("MEMORY_SUMMARY_TRIGGER_MESSAGES must be greater than MEMORY_CONTEXT_KEEP_MESSAGES")
+        return self
 
 
 def _parse_paths(value: str) -> list[Path]:

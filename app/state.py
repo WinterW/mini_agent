@@ -10,10 +10,17 @@ Manages lifecycle for:
 
 from __future__ import annotations
 
+import inspect
 import logging
 
 from .config import get_settings
-from .memory import MemoryManager, TruncateCompressor
+from .memory import (
+    FullContextCompactor,
+    LLMSummarizer,
+    MemoryManager,
+    RecentWindowCompactor,
+    SummaryCompactor,
+)
 from .memory.retriever import KeywordRetriever, SQLiteFTSRetriever
 from .orchestrator import DefaultOrchestrator
 from .orchestrators import PersonalAssistantOrchestrator
@@ -83,43 +90,85 @@ def init_memory() -> MemoryManager | None:
     global _memory_manager, _default_orchestrator, _personal_orchestrator
     settings = get_settings()
 
-    if not settings.MEMORY_BACKEND:
+    session_backend = settings.MEMORY_SESSION_BACKEND or settings.MEMORY_BACKEND
+    longterm_backend = settings.MEMORY_LONGTERM_BACKEND or settings.MEMORY_BACKEND
+
+    if not session_backend:
         logger.info("memory system disabled (MEMORY_BACKEND is empty)")
         _memory_manager = None
         _default_orchestrator = None
         _personal_orchestrator = None
         return None
 
-    from .memory.stores import create_stores
+    from .memory.stores import create_memory_store, create_session_store
 
-    session_store, memory_store = create_stores(
-        settings.MEMORY_BACKEND, settings.MEMORY_DATA_DIR,
+    session_store = create_session_store(
+        session_backend, settings.MEMORY_DATA_DIR,
+        redis_url=settings.MEMORY_REDIS_URL,
+        redis_cluster=settings.MEMORY_REDIS_CLUSTER,
     )
+    memory_store = None
+    if longterm_backend:
+        memory_store = create_memory_store(
+            longterm_backend, settings.MEMORY_DATA_DIR,
+            redis_url=settings.MEMORY_REDIS_URL,
+            redis_cluster=settings.MEMORY_REDIS_CLUSTER,
+        )
 
-    if settings.MEMORY_BACKEND == "sqlite":
+    if longterm_backend == "sqlite" and memory_store is not None:
         retriever = SQLiteFTSRetriever(memory_store)
-    else:
+    elif memory_store is not None:
         retriever = KeywordRetriever(memory_store)
+    else:
+        retriever = None
 
-    compressor = None
-    if settings.MEMORY_COMPRESSOR == "truncate":
-        compressor = TruncateCompressor()
-    elif settings.MEMORY_COMPRESSOR == "summary":
-        from .memory import SummaryCompressor
+    if settings.MEMORY_CONTEXT_STRATEGY == "full":
+        compactor = FullContextCompactor()
+    elif settings.MEMORY_CONTEXT_STRATEGY == "recent":
+        compactor = RecentWindowCompactor(settings.MEMORY_CONTEXT_KEEP_MESSAGES)
+    else:
         from .providers import get_provider
-        compressor = SummaryCompressor(get_provider())
+
+        compactor = SummaryCompactor(
+            LLMSummarizer(get_provider()),
+            trigger_messages=settings.MEMORY_SUMMARY_TRIGGER_MESSAGES,
+            keep_messages=settings.MEMORY_CONTEXT_KEEP_MESSAGES,
+        )
 
     _memory_manager = MemoryManager(
         sessions=session_store,
         memories=memory_store,
         retriever=retriever,
-        compressor=compressor,
-        max_context_messages=settings.MEMORY_MAX_CONTEXT_MESSAGES,
+        compactor=compactor,
     )
-    logger.info("memory system initialized: backend=%s", settings.MEMORY_BACKEND)
+    logger.info(
+        "memory system initialized: session_backend=%s longterm_backend=%s",
+        session_backend,
+        longterm_backend or "disabled",
+    )
     _default_orchestrator = None
     _personal_orchestrator = None
     return _memory_manager
+
+
+async def close_memory() -> None:
+    """Close memory store resources held by the process."""
+    global _memory_manager, _default_orchestrator, _personal_orchestrator
+    if _memory_manager is None:
+        return
+
+    stores = (_memory_manager.sessions, _memory_manager.memories)
+    for store in stores:
+        close = getattr(store, "close", None)
+        if close is None:
+            continue
+        result = close()
+        if inspect.isawaitable(result):
+            await result
+
+    _memory_manager = None
+    _default_orchestrator = None
+    _personal_orchestrator = None
 
 
 # ── Runner + Orchestrator ────────────────────────────────────────────

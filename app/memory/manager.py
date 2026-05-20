@@ -1,4 +1,4 @@
-"""MemoryManager: high-level facade coordinating session, memory, and compression."""
+"""MemoryManager: high-level facade coordinating session and memory context."""
 
 from __future__ import annotations
 
@@ -6,12 +6,13 @@ import asyncio
 import time
 from typing import Any
 
+from .compactor import FullContextCompactor
 from .models import MemoryEntry, Session
-from .protocol import Compressor, MemoryProvider, MemoryStore, Retriever, SessionStore
+from .protocol import ContextCompactor, MemoryProvider, MemoryStore, Retriever, SessionStore
 
 
 class MemoryManager:
-    """Coordinates SessionStore, MemoryStore, Retriever, and Compressor.
+    """Coordinates SessionStore, MemoryStore, Retriever, and ContextCompactor.
 
     This is a building block used by Orchestrators. It does not contain
     business logic -- it only knows how to load/save sessions and memories.
@@ -22,16 +23,14 @@ class MemoryManager:
         sessions: SessionStore,
         memories: MemoryStore | None = None,
         retriever: Retriever | None = None,
-        compressor: Compressor | None = None,
+        compactor: ContextCompactor | None = None,
         external_provider: MemoryProvider | None = None,
-        max_context_messages: int = 50,
     ) -> None:
         self.sessions = sessions
         self.memories = memories
         self.retriever = retriever
-        self.compressor = compressor
+        self.compactor = compactor or FullContextCompactor()
         self.external_provider = external_provider
-        self.max_context_messages = max_context_messages
         self._session_locks: dict[tuple[str, str, str, str, str], asyncio.Lock] = {}
         self._scope_locks: dict[tuple[str, str, str, str], asyncio.Lock] = {}
 
@@ -55,12 +54,16 @@ class MemoryManager:
             user_id=user_id,
             app=app,
             namespace=namespace,
+            include_messages=False,
         )
         history: list[dict[str, Any]] = []
+        blocks: list[str] = []
         if session is not None:
-            history = list(session.messages)
+            compacted = await self.compactor.compact(session, self.sessions)
+            history = compacted.history
+            if compacted.summary_block:
+                blocks.append(compacted.summary_block)
 
-        memory_block = ""
         if user_query:
             memories = await self._search_memories(
                 user_query,
@@ -71,9 +74,9 @@ class MemoryManager:
             )
             if memories:
                 lines = [f"- [{m.kind}] {m.content}" for m in memories]
-                memory_block = "[MEMORIES]\n" + "\n".join(lines) + "\n[/MEMORIES]"
+                blocks.append("[MEMORIES]\n" + "\n".join(lines) + "\n[/MEMORIES]")
 
-        return history, memory_block
+        return history, "\n\n".join(blocks)
 
     async def save_turn(
         self,
@@ -84,11 +87,11 @@ class MemoryManager:
         user_id: str = "default",
         app: str = "assistant",
     ) -> None:
-        """Append new messages to a session, compress if needed, then save."""
+        """Append new messages to a session."""
         key = (tenant_id, user_id, app, namespace, session_id)
         lock = self._session_locks.setdefault(key, asyncio.Lock())
         async with lock:
-            session = await self.sessions.append_messages(
+            await self.sessions.append_messages(
                 session_id,
                 new_messages,
                 tenant_id=tenant_id,
@@ -96,9 +99,6 @@ class MemoryManager:
                 app=app,
                 namespace=namespace,
             )
-            await self._compress_if_needed(session)
-            if self.compressor is not None:
-                await self.sessions.save(session)
 
     async def create_session(
         self,
@@ -195,6 +195,28 @@ class MemoryManager:
             app=app,
         )
 
+    async def compact_session(
+        self,
+        session_id: str,
+        namespace: str = "default",
+        *,
+        tenant_id: str = "default",
+        user_id: str = "default",
+        app: str = "assistant",
+    ) -> Session | None:
+        """Run the configured session context compactor and return the current session."""
+        session = await self.sessions.get(
+            session_id,
+            tenant_id=tenant_id,
+            user_id=user_id,
+            app=app,
+            namespace=namespace,
+            include_messages=False,
+        )
+        if session is None:
+            return None
+        return (await self.compactor.compact(session, self.sessions)).session
+
     async def _search_memories(
         self,
         query: str,
@@ -224,19 +246,6 @@ class MemoryManager:
                 app=app,
             )
         return []
-
-    async def _compress_if_needed(self, session: Session) -> None:
-        if self.compressor is None:
-            return
-        non_system = [m for m in session.messages if m.get("role") != "system"]
-        if len(non_system) <= self.max_context_messages:
-            return
-
-        max_tokens = self.max_context_messages * 200
-        kept, summary = await self.compressor.compress(session.messages, max_tokens)
-        session.messages = kept
-        if summary:
-            session.summary = summary
 
     async def extract_memories(
         self,
