@@ -546,14 +546,113 @@ class TestRedisStores:
         keys = await redis_client.keys("*")
         meta_keys = [key for key in keys if ":session:meta:" in key]
         message_keys = [key for key in keys if ":session:messages:" in key]
+        chunk_index_keys = [key for key in keys if ":session:message_chunks:" in key]
         assert len(meta_keys) == 1
         assert len(message_keys) == 1
+        assert len(chunk_index_keys) == 1
         assert "messages" not in await redis_client.hgetall(meta_keys[0])
+        assert (await redis_client.hgetall(meta_keys[0]))["message_chunk_count"] == "1"
+        assert (await redis_client.hgetall(meta_keys[0]))["message_chunk_size"] == "256"
         assert await redis_client.llen(message_keys[0]) == 100
         assert await redis_client.ttl(meta_keys[0]) > 0
         assert await redis_client.ttl(message_keys[0]) > 0
+        assert await redis_client.ttl(chunk_index_keys[0]) > 0
         index_ttls = [await redis_client.ttl(key) for key in keys if ":session:index:" in key]
         assert all(ttl == -1 for ttl in index_ttls)
+
+    async def test_session_messages_are_split_into_chunks(self, redis_client):
+        from app.memory.stores.redis_store import RedisSessionStore
+
+        store = RedisSessionStore(client=redis_client, message_chunk_size=3)
+        await store.append_messages(
+            "s1",
+            [{"role": "user", "content": f"m{i}"} for i in range(10)],
+        )
+
+        keys = await redis_client.keys("*")
+        meta_key = next(key for key in keys if ":session:meta:" in key)
+        chunk_keys = sorted(key for key in keys if ":session:messages:" in key)
+        old_single_key = next(
+            (
+                key for key in keys
+                if ":session:messages:" in key and ":chunk:" not in key
+            ),
+            None,
+        )
+        meta = await redis_client.hgetall(meta_key)
+
+        assert old_single_key is None
+        assert len(chunk_keys) == 4
+        assert meta["message_count"] == "10"
+        assert meta["message_chunk_count"] == "4"
+        assert meta["message_chunk_size"] == "3"
+        assert [await redis_client.llen(key) for key in chunk_keys] == [3, 3, 3, 1]
+
+    async def test_chunked_session_range_and_recent_reads(self, redis_client):
+        from app.memory.stores.redis_store import RedisSessionStore
+
+        store = RedisSessionStore(client=redis_client, message_chunk_size=3)
+        await store.append_messages(
+            "s1",
+            [{"role": "user", "content": f"m{i}"} for i in range(10)],
+        )
+
+        full = await store.get_messages("s1", 0, -1)
+        ranged = await store.get_messages("s1", 2, 7)
+        negative = await store.get_messages("s1", -4, -1)
+        recent = await store.get_recent_messages("s1", 5)
+
+        assert [m["content"] for m in full] == [f"m{i}" for i in range(10)]
+        assert [m["content"] for m in ranged] == ["m2", "m3", "m4", "m5", "m6", "m7"]
+        assert [m["content"] for m in negative] == ["m6", "m7", "m8", "m9"]
+        assert [m["content"] for m in recent] == ["m5", "m6", "m7", "m8", "m9"]
+
+    async def test_chunked_session_full_read_limit_omits_messages(self, redis_client):
+        from app.memory.stores.redis_store import RedisSessionStore
+
+        store = RedisSessionStore(
+            client=redis_client,
+            message_chunk_size=3,
+            full_read_max_messages=5,
+        )
+        await store.append_messages(
+            "s1",
+            [{"role": "user", "content": f"m{i}"} for i in range(6)],
+        )
+
+        full = await store.get("s1")
+        meta = await store.get("s1", include_messages=False)
+
+        assert full is not None
+        assert meta is not None
+        assert full.messages == []
+        assert full.metadata["messages_omitted"] is True
+        assert full.metadata["message_count"] == 6
+        assert full.metadata["full_read_limit"] == 5
+        assert "messages_omitted" not in meta.metadata
+
+    async def test_chunked_session_save_rewrites_old_chunks_and_delete_cleans_them(self, redis_client):
+        from app.memory.stores.redis_store import RedisSessionStore
+
+        store = RedisSessionStore(client=redis_client, message_chunk_size=3)
+        await store.save(Session(id="s1", messages=[{"role": "user", "content": f"m{i}"} for i in range(8)]))
+        await store.save(Session(id="s1", messages=[{"role": "user", "content": "new"}]))
+
+        loaded = await store.get("s1")
+        keys_after_save = await redis_client.keys("*")
+        chunk_keys = [key for key in keys_after_save if ":session:messages:" in key]
+
+        assert loaded is not None
+        assert [m["content"] for m in loaded.messages] == ["new"]
+        assert len(chunk_keys) == 1
+        assert await redis_client.llen(chunk_keys[0]) == 1
+
+        assert await store.delete("s1") is True
+        keys_after_delete = await redis_client.keys("*")
+
+        assert all(":session:meta:" not in key for key in keys_after_delete)
+        assert all(":session:message_chunks:" not in key for key in keys_after_delete)
+        assert all(":session:messages:" not in key for key in keys_after_delete)
 
     async def test_redis_refreshes_session_ttl_on_read(self, redis_client):
         from app.memory.stores.redis_store import RedisSessionStore
@@ -561,7 +660,10 @@ class TestRedisStores:
         store = RedisSessionStore(client=redis_client, session_ttl_seconds=60, refresh_ttl_on_read=True)
         await store.append_messages("s1", [{"role": "user", "content": "hello"}])
         keys = await redis_client.keys("*")
-        session_keys = [key for key in keys if ":session:meta:" in key or ":session:messages:" in key]
+        session_keys = [
+            key for key in keys
+            if ":session:meta:" in key or ":session:messages:" in key or ":session:message_chunks:" in key
+        ]
         for key in session_keys:
             await redis_client.expire(key, 1)
 
@@ -949,6 +1051,16 @@ class TestMemoryConfig:
         with pytest.raises(ValidationError):
             Settings(MEMORY_REDIS_MEMORY_TTL_SECONDS=-1)
 
+    def test_config_rejects_invalid_redis_chunk_and_full_read_settings(self):
+        with pytest.raises(ValidationError):
+            Settings(MEMORY_REDIS_SESSION_MESSAGE_CHUNK_SIZE=0)
+
+        with pytest.raises(ValidationError):
+            Settings(MEMORY_SESSION_FULL_READ_MAX_MESSAGES=-1)
+
+        with pytest.raises(ValidationError):
+            Settings(MEMORY_REDIS_WARN_SESSION_MESSAGES=-1)
+
     def test_config_rejects_invalid_postgres_pool_sizes(self):
         with pytest.raises(ValidationError):
             Settings(MEMORY_POSTGRES_MIN_POOL_SIZE=0)
@@ -965,6 +1077,30 @@ class TestMemoryConfig:
 
         assert sessions.__class__.__name__ == "RedisSessionStore"
         assert memories.__class__.__name__ == "RedisMemoryStore"
+
+    async def test_create_session_store_passes_redis_chunk_settings(self, monkeypatch):
+        from app.memory.stores import create_session_store, redis_store
+
+        client = _fake_redis()
+        monkeypatch.setattr(redis_store, "_new_redis_client", lambda _url, **_kwargs: client)
+
+        store = create_session_store(
+            "redis",
+            redis_url="redis://example/0",
+            redis_session_message_chunk_size=3,
+            session_full_read_max_messages=2,
+            redis_warn_session_messages=0,
+        )
+        await store.append_messages(
+            "s1",
+            [{"role": "user", "content": f"m{i}"} for i in range(3)],
+        )
+
+        loaded = await store.get("s1")
+
+        assert loaded is not None
+        assert loaded.messages == []
+        assert loaded.metadata["messages_omitted"] is True
 
     def test_create_stores_supports_postgres_backend(self):
         from app.memory.stores import create_stores

@@ -7,7 +7,9 @@ for list operations.
 
 from __future__ import annotations
 
+import asyncio
 import json
+import logging
 import time
 import uuid
 from typing import Any
@@ -18,6 +20,11 @@ from ..protocol import MemoryStore, SessionStore
 
 _VERSION = "ma:v2"
 _PAGE_SIZE = 100
+_LOCK_TTL_MS = 10_000
+_LOCK_RETRY_SECONDS = 0.01
+_LOCK_MAX_ATTEMPTS = 500
+
+logger = logging.getLogger(__name__)
 
 
 def _new_redis_client(url: str, *, cluster: bool = False) -> Any:
@@ -53,8 +60,29 @@ def _session_meta_key(tenant_id: str, user_id: str, app: str, namespace: str, se
     return f"{_VERSION}:session:meta:{_scope_tag(tenant_id, user_id, app, namespace)}:{_segment(session_id)}"
 
 
-def _session_messages_key(tenant_id: str, user_id: str, app: str, namespace: str, session_id: str) -> str:
-    return f"{_VERSION}:session:messages:{_scope_tag(tenant_id, user_id, app, namespace)}:{_segment(session_id)}"
+def _session_message_chunks_key(
+    tenant_id: str,
+    user_id: str,
+    app: str,
+    namespace: str,
+    session_id: str,
+) -> str:
+    return f"{_VERSION}:session:message_chunks:{_scope_tag(tenant_id, user_id, app, namespace)}:{_segment(session_id)}"
+
+
+def _session_message_chunk_key(
+    tenant_id: str,
+    user_id: str,
+    app: str,
+    namespace: str,
+    session_id: str,
+    chunk_no: int,
+) -> str:
+    return f"{_VERSION}:session:messages:{_scope_tag(tenant_id, user_id, app, namespace)}:{_segment(session_id)}:chunk:{chunk_no}"
+
+
+def _session_lock_key(tenant_id: str, user_id: str, app: str, namespace: str, session_id: str) -> str:
+    return f"{_VERSION}:session:lock:{_scope_tag(tenant_id, user_id, app, namespace)}:{_segment(session_id)}"
 
 
 def _session_index_key(
@@ -95,7 +123,10 @@ def _memory_index_key(
 
 
 def _session_to_meta_hash(session: Session) -> dict[str, str]:
-    return {
+    metadata = dict(session.metadata)
+    chunk_size = int(metadata.get("message_chunk_size", 0) or 0)
+    chunk_count = int(metadata.get("message_chunk_count", 0) or 0)
+    data = {
         "id": session.id,
         "tenant_id": session.tenant_id,
         "user_id": session.user_id,
@@ -110,11 +141,21 @@ def _session_to_meta_hash(session: Session) -> dict[str, str]:
         "last_message_at": str(session.last_message_at),
         "message_count": str(session.message_count),
     }
+    if chunk_size:
+        data["message_chunk_size"] = str(chunk_size)
+    if chunk_count:
+        data["message_chunk_count"] = str(chunk_count)
+    return data
 
 
 def _hash_to_session_meta(data: dict[str, str] | None) -> Session | None:
     if not data:
         return None
+    metadata = json.loads(data.get("metadata", "{}"))
+    if "message_chunk_size" in data:
+        metadata["message_chunk_size"] = int(data.get("message_chunk_size", "0") or 0)
+    if "message_chunk_count" in data:
+        metadata["message_chunk_count"] = int(data.get("message_chunk_count", "0") or 0)
     return Session.from_dict(
         {
             "id": data["id"],
@@ -126,7 +167,7 @@ def _hash_to_session_meta(data: dict[str, str] | None) -> Session | None:
             "status": data.get("status", "active"),
             "messages": [],
             "summary": data.get("summary", ""),
-            "metadata": json.loads(data.get("metadata", "{}")),
+            "metadata": metadata,
             "created_at": float(data.get("created_at", "0")),
             "updated_at": float(data.get("updated_at", "0")),
             "last_message_at": float(data.get("last_message_at", "0")),
@@ -178,7 +219,7 @@ def _hash_to_memory(data: dict[str, str] | None) -> MemoryEntry | None:
 
 
 class RedisSessionStore(SessionStore):
-    """Redis session store using meta hashes and append-only message lists."""
+    """Redis session store using meta hashes and chunked append-only message lists."""
 
     def __init__(
         self,
@@ -187,11 +228,23 @@ class RedisSessionStore(SessionStore):
         cluster: bool = False,
         session_ttl_seconds: int = 30 * 24 * 60 * 60,
         refresh_ttl_on_read: bool = True,
+        message_chunk_size: int = 256,
+        full_read_max_messages: int = 2000,
+        warn_session_messages: int = 20_000,
         client: Any | None = None,
     ) -> None:
+        if message_chunk_size < 1:
+            raise ValueError("message_chunk_size must be >= 1")
+        if full_read_max_messages < 0:
+            raise ValueError("full_read_max_messages must be >= 0")
+        if warn_session_messages < 0:
+            raise ValueError("warn_session_messages must be >= 0")
         self._redis = client if client is not None else _new_redis_client(url, cluster=cluster)
         self._session_ttl_seconds = session_ttl_seconds
         self._refresh_ttl_on_read = refresh_ttl_on_read
+        self._message_chunk_size = message_chunk_size
+        self._full_read_max_messages = full_read_max_messages
+        self._warn_session_messages = warn_session_messages
 
     async def close(self) -> None:
         close = getattr(self._redis, "aclose", None)
@@ -212,15 +265,21 @@ class RedisSessionStore(SessionStore):
         if meta is None:
             return None
         if include_messages:
-            meta.messages = await self.get_messages(
-                session_id,
-                0,
-                -1,
-                tenant_id=tenant_id,
-                user_id=user_id,
-                app=app,
-                namespace=namespace,
-            )
+            if self._full_read_max_messages and meta.message_count > self._full_read_max_messages:
+                meta.messages = []
+                meta.metadata["messages_omitted"] = True
+                meta.metadata["message_count"] = meta.message_count
+                meta.metadata["full_read_limit"] = self._full_read_max_messages
+            else:
+                meta.messages = await self.get_messages(
+                    session_id,
+                    0,
+                    -1,
+                    tenant_id=tenant_id,
+                    user_id=user_id,
+                    app=app,
+                    namespace=namespace,
+                )
         if self._refresh_ttl_on_read:
             await self._refresh_session_ttl(session_id, tenant_id, user_id, app, namespace)
         return meta
@@ -236,11 +295,28 @@ class RedisSessionStore(SessionStore):
         app: str = "assistant",
         namespace: str = "default",
     ) -> list[dict[str, Any]]:
-        key = _session_messages_key(tenant_id, user_id, app, namespace, session_id)
-        raw_messages = await self._redis.lrange(key, start, end)
+        meta = await self._get_meta(session_id, tenant_id, user_id, app, namespace)
+        if meta is None:
+            return []
+        first, last = _normalize_range(start, end, meta.message_count)
+        if first > last:
+            return []
+        chunk_size = _session_chunk_size(meta, self._message_chunk_size)
+        chunk_reads = _chunk_ranges(first, last, chunk_size)
+        pipe = self._redis.pipeline()
+        for chunk_no, chunk_start, chunk_end in chunk_reads:
+            pipe.lrange(
+                _session_message_chunk_key(tenant_id, user_id, app, namespace, session_id, chunk_no),
+                chunk_start,
+                chunk_end,
+            )
+        rows = await pipe.execute()
         if self._refresh_ttl_on_read:
             await self._refresh_session_ttl(session_id, tenant_id, user_id, app, namespace)
-        return [json.loads(raw) for raw in raw_messages]
+        messages: list[dict[str, Any]] = []
+        for row in rows:
+            messages.extend(json.loads(raw) for raw in row)
+        return messages
 
     async def get_recent_messages(
         self,
@@ -280,61 +356,24 @@ class RedisSessionStore(SessionStore):
         return int(value) if value is not None else 0
 
     async def save(self, session: Session) -> None:
-        now = time.time()
-        session.updated_at = now
-        session.message_count = len(session.messages) if session.messages else session.message_count
-        meta_key = _session_meta_key(
+        token = await self._acquire_session_lock(
             session.tenant_id,
             session.user_id,
             session.app,
             session.namespace,
             session.id,
         )
-        messages_key = _session_messages_key(
-            session.tenant_id,
-            session.user_id,
-            session.app,
-            session.namespace,
-            session.id,
-        )
-        old_status = await self._redis.hget(meta_key, "status")
-        if not session.messages:
-            existing = await self._redis.hmget(meta_key, "message_count", "last_message_at")
-            if existing and existing[0] is not None:
-                session.message_count = int(existing[0])
-                session.last_message_at = float(existing[1] or 0)
-        pipe = self._redis.pipeline()
-        pipe.hset(meta_key, mapping=_session_to_meta_hash(session))
-        if session.messages:
-            pipe.delete(messages_key)
-            pipe.rpush(messages_key, *[_dump_message(m) for m in session.messages])
-        self._expire_session_keys(pipe, meta_key, messages_key)
-        pipe.zadd(
-            _session_index_key(session.tenant_id, session.user_id, session.app, session.namespace),
-            {session.id: session.updated_at},
-        )
-        if old_status and old_status != session.status:
-            pipe.zrem(
-                _session_index_key(
-                    session.tenant_id,
-                    session.user_id,
-                    session.app,
-                    session.namespace,
-                    old_status,
-                ),
-                session.id,
-            )
-        pipe.zadd(
-            _session_index_key(
+        try:
+            await self._save_locked(session)
+        finally:
+            await self._release_session_lock(
                 session.tenant_id,
                 session.user_id,
                 session.app,
                 session.namespace,
-                session.status,
-            ),
-            {session.id: session.updated_at},
-        )
-        await pipe.execute()
+                session.id,
+                token,
+            )
 
     async def append_messages(
         self,
@@ -347,53 +386,80 @@ class RedisSessionStore(SessionStore):
         namespace: str = "default",
         title: str = "",
     ) -> Session:
-        now = time.time()
-        meta_key = _session_meta_key(tenant_id, user_id, app, namespace, session_id)
-        messages_key = _session_messages_key(tenant_id, user_id, app, namespace, session_id)
-        existing_status = await self._redis.hget(meta_key, "status")
-        existing_title = await self._redis.hget(meta_key, "title")
-        status = str(existing_status or "active")
-        first_user_title = title or _first_user_title(messages)
+        token = await self._acquire_session_lock(tenant_id, user_id, app, namespace, session_id)
+        try:
+            now = time.time()
+            meta_key = _session_meta_key(tenant_id, user_id, app, namespace, session_id)
+            chunk_index_key = _session_message_chunks_key(tenant_id, user_id, app, namespace, session_id)
+            existing = await self._redis.hgetall(meta_key)
+            old_status = existing.get("status")
+            existing_title = existing.get("title")
+            old_count = int(existing.get("message_count", "0") or 0)
+            status = str(old_status or "active")
+            new_count = old_count + len(messages)
+            chunk_size = int(existing.get("message_chunk_size", self._message_chunk_size) or self._message_chunk_size)
+            chunk_count = _chunk_count(new_count, chunk_size)
+            first_user_title = title or _first_user_title(messages)
 
-        pipe = self._redis.pipeline()
-        meta_updates = {
-            "id": session_id,
-            "tenant_id": tenant_id,
-            "user_id": user_id,
-            "app": app,
-            "namespace": namespace,
-            "status": status,
-            "updated_at": str(now),
-        }
-        if messages:
-            meta_updates["last_message_at"] = str(now)
-        pipe.hset(meta_key, mapping=meta_updates)
-        pipe.hsetnx(meta_key, "created_at", str(now))
-        if not existing_title and first_user_title:
-            pipe.hset(meta_key, "title", first_user_title)
-        else:
-            pipe.hsetnx(meta_key, "title", "")
-        pipe.hsetnx(meta_key, "summary", "")
-        pipe.hsetnx(meta_key, "metadata", "{}")
-        pipe.hincrby(meta_key, "message_count", len(messages))
-        if messages:
-            pipe.rpush(messages_key, *[_dump_message(message) for message in messages])
-        self._expire_session_keys(pipe, meta_key, messages_key)
-        pipe.zadd(_session_index_key(tenant_id, user_id, app, namespace), {session_id: now})
-        pipe.zadd(_session_index_key(tenant_id, user_id, app, namespace, status), {session_id: now})
-        await pipe.execute()
+            pipe = self._redis.pipeline()
+            meta_updates = {
+                "id": session_id,
+                "tenant_id": tenant_id,
+                "user_id": user_id,
+                "app": app,
+                "namespace": namespace,
+                "status": status,
+                "updated_at": str(now),
+                "message_count": str(new_count),
+                "message_chunk_size": str(chunk_size),
+                "message_chunk_count": str(chunk_count),
+            }
+            if messages:
+                meta_updates["last_message_at"] = str(now)
+            pipe.hset(meta_key, mapping=meta_updates)
+            pipe.hsetnx(meta_key, "created_at", str(now))
+            if not existing_title and first_user_title:
+                pipe.hset(meta_key, "title", first_user_title)
+            else:
+                pipe.hsetnx(meta_key, "title", "")
+            pipe.hsetnx(meta_key, "summary", "")
+            pipe.hsetnx(meta_key, "metadata", "{}")
 
-        session = await self.get(
-            session_id,
-            tenant_id=tenant_id,
-            user_id=user_id,
-            app=app,
-            namespace=namespace,
-            include_messages=False,
-        )
-        if session is None:
-            raise KeyError(f"Session not found after append: {session_id}")
-        return session
+            touched_chunks = _group_messages_by_chunk(messages, old_count, chunk_size)
+            touched_chunk_keys = []
+            for chunk_no, chunk_messages in touched_chunks.items():
+                chunk_key = _session_message_chunk_key(
+                    tenant_id,
+                    user_id,
+                    app,
+                    namespace,
+                    session_id,
+                    chunk_no,
+                )
+                touched_chunk_keys.append(chunk_key)
+                pipe.rpush(chunk_key, *[_dump_message(message) for message in chunk_messages])
+                pipe.sadd(chunk_index_key, chunk_key)
+
+            self._expire_session_keys(pipe, meta_key, chunk_index_key, touched_chunk_keys)
+            pipe.zadd(_session_index_key(tenant_id, user_id, app, namespace), {session_id: now})
+            pipe.zadd(_session_index_key(tenant_id, user_id, app, namespace, status), {session_id: now})
+            await pipe.execute()
+            await self._refresh_session_ttl(session_id, tenant_id, user_id, app, namespace)
+            self._warn_if_large(session_id, new_count)
+
+            session = await self.get(
+                session_id,
+                tenant_id=tenant_id,
+                user_id=user_id,
+                app=app,
+                namespace=namespace,
+                include_messages=False,
+            )
+            if session is None:
+                raise KeyError(f"Session not found after append: {session_id}")
+            return session
+        finally:
+            await self._release_session_lock(tenant_id, user_id, app, namespace, session_id, token)
 
     async def update_summary(
         self,
@@ -406,43 +472,44 @@ class RedisSessionStore(SessionStore):
         app: str = "assistant",
         namespace: str = "default",
     ) -> Session | None:
-        meta_key = _session_meta_key(tenant_id, user_id, app, namespace, session_id)
-        session = _hash_to_session_meta(await self._redis.hgetall(meta_key))
-        if session is None:
-            return None
+        token = await self._acquire_session_lock(tenant_id, user_id, app, namespace, session_id)
+        try:
+            meta_key = _session_meta_key(tenant_id, user_id, app, namespace, session_id)
+            session = _hash_to_session_meta(await self._redis.hgetall(meta_key))
+            if session is None:
+                return None
 
-        incoming_until = _clamp_summary_until(summary_until, session.message_count)
-        current_until = _clamp_summary_until(
-            session.metadata.get("summary_until", 0),
-            session.message_count,
-        )
-        if current_until >= incoming_until:
+            incoming_until = _clamp_summary_until(summary_until, session.message_count)
+            current_until = _clamp_summary_until(
+                session.metadata.get("summary_until", 0),
+                session.message_count,
+            )
+            if current_until >= incoming_until:
+                await self._refresh_session_ttl(session_id, tenant_id, user_id, app, namespace)
+                return session
+
+            session.summary = summary
+            session.metadata["summary_until"] = incoming_until
+            session.updated_at = time.time()
+            pipe = self._redis.pipeline()
+            pipe.hset(
+                meta_key,
+                mapping={
+                    "summary": session.summary,
+                    "metadata": json.dumps(session.metadata, ensure_ascii=False),
+                    "updated_at": str(session.updated_at),
+                },
+            )
+            pipe.zadd(_session_index_key(tenant_id, user_id, app, namespace), {session_id: session.updated_at})
+            pipe.zadd(
+                _session_index_key(tenant_id, user_id, app, namespace, session.status),
+                {session_id: session.updated_at},
+            )
+            await pipe.execute()
+            await self._refresh_session_ttl(session_id, tenant_id, user_id, app, namespace)
             return session
-
-        session.summary = summary
-        session.metadata["summary_until"] = incoming_until
-        session.updated_at = time.time()
-        pipe = self._redis.pipeline()
-        pipe.hset(
-            meta_key,
-            mapping={
-                "summary": session.summary,
-                "metadata": json.dumps(session.metadata, ensure_ascii=False),
-                "updated_at": str(session.updated_at),
-            },
-        )
-        self._expire_session_keys(
-            pipe,
-            meta_key,
-            _session_messages_key(tenant_id, user_id, app, namespace, session_id),
-        )
-        pipe.zadd(_session_index_key(tenant_id, user_id, app, namespace), {session_id: session.updated_at})
-        pipe.zadd(
-            _session_index_key(tenant_id, user_id, app, namespace, session.status),
-            {session_id: session.updated_at},
-        )
-        await pipe.execute()
-        return session
+        finally:
+            await self._release_session_lock(tenant_id, user_id, app, namespace, session_id, token)
 
     async def list_sessions(
         self,
@@ -495,17 +562,135 @@ class RedisSessionStore(SessionStore):
         app: str = "assistant",
         namespace: str = "default",
     ) -> bool:
-        meta_key = _session_meta_key(tenant_id, user_id, app, namespace, session_id)
-        messages_key = _session_messages_key(tenant_id, user_id, app, namespace, session_id)
-        status = await self._redis.hget(meta_key, "status")
+        token = await self._acquire_session_lock(tenant_id, user_id, app, namespace, session_id)
+        try:
+            meta_key = _session_meta_key(tenant_id, user_id, app, namespace, session_id)
+            chunk_index_key = _session_message_chunks_key(tenant_id, user_id, app, namespace, session_id)
+            status = await self._redis.hget(meta_key, "status")
+            chunk_keys = await self._chunk_keys(chunk_index_key)
+            pipe = self._redis.pipeline()
+            pipe.delete(meta_key)
+            if chunk_keys:
+                pipe.delete(*chunk_keys)
+            pipe.delete(chunk_index_key)
+            pipe.zrem(_session_index_key(tenant_id, user_id, app, namespace), session_id)
+            if status:
+                pipe.zrem(_session_index_key(tenant_id, user_id, app, namespace, status), session_id)
+            deleted = await pipe.execute()
+            return bool(deleted[0]) or any(bool(value) for value in deleted[1: 2 + len(chunk_keys)])
+        finally:
+            await self._release_session_lock(tenant_id, user_id, app, namespace, session_id, token)
+
+    async def _save_locked(self, session: Session) -> None:
+        now = time.time()
+        session.updated_at = now
+        meta_key = _session_meta_key(
+            session.tenant_id,
+            session.user_id,
+            session.app,
+            session.namespace,
+            session.id,
+        )
+        chunk_index_key = _session_message_chunks_key(
+            session.tenant_id,
+            session.user_id,
+            session.app,
+            session.namespace,
+            session.id,
+        )
+        old_status = await self._redis.hget(meta_key, "status")
+        if not session.messages:
+            existing = await self._redis.hmget(
+                meta_key,
+                "message_count",
+                "last_message_at",
+                "message_chunk_size",
+                "message_chunk_count",
+            )
+            if existing and existing[0] is not None:
+                session.message_count = int(existing[0])
+                session.last_message_at = float(existing[1] or 0)
+                session.metadata["message_chunk_size"] = int(existing[2] or self._message_chunk_size)
+                session.metadata["message_chunk_count"] = int(existing[3] or 0)
+        else:
+            session.message_count = len(session.messages)
+            session.last_message_at = session.updated_at
+            session.metadata["message_chunk_size"] = self._message_chunk_size
+            session.metadata["message_chunk_count"] = _chunk_count(
+                session.message_count,
+                self._message_chunk_size,
+            )
+
+        old_chunk_keys = await self._chunk_keys(chunk_index_key)
         pipe = self._redis.pipeline()
-        pipe.delete(meta_key)
-        pipe.delete(messages_key)
-        pipe.zrem(_session_index_key(tenant_id, user_id, app, namespace), session_id)
-        if status:
-            pipe.zrem(_session_index_key(tenant_id, user_id, app, namespace, status), session_id)
-        deleted, *_ = await pipe.execute()
-        return bool(deleted)
+        if session.messages:
+            if old_chunk_keys:
+                pipe.delete(*old_chunk_keys)
+            pipe.delete(chunk_index_key)
+            for chunk_no, chunk_messages in _group_messages_by_chunk(
+                session.messages,
+                0,
+                self._message_chunk_size,
+            ).items():
+                chunk_key = _session_message_chunk_key(
+                    session.tenant_id,
+                    session.user_id,
+                    session.app,
+                    session.namespace,
+                    session.id,
+                    chunk_no,
+                )
+                pipe.rpush(chunk_key, *[_dump_message(message) for message in chunk_messages])
+                pipe.sadd(chunk_index_key, chunk_key)
+        pipe.hset(meta_key, mapping=_session_to_meta_hash(session))
+        chunk_keys = await self._chunk_keys(chunk_index_key)
+        if session.messages:
+            chunk_keys = [
+                _session_message_chunk_key(
+                    session.tenant_id,
+                    session.user_id,
+                    session.app,
+                    session.namespace,
+                    session.id,
+                    chunk_no,
+                )
+                for chunk_no in range(_chunk_count(session.message_count, self._message_chunk_size))
+            ]
+        self._expire_session_keys(pipe, meta_key, chunk_index_key, chunk_keys)
+        pipe.zadd(
+            _session_index_key(session.tenant_id, session.user_id, session.app, session.namespace),
+            {session.id: session.updated_at},
+        )
+        if old_status and old_status != session.status:
+            pipe.zrem(
+                _session_index_key(
+                    session.tenant_id,
+                    session.user_id,
+                    session.app,
+                    session.namespace,
+                    old_status,
+                ),
+                session.id,
+            )
+        pipe.zadd(
+            _session_index_key(
+                session.tenant_id,
+                session.user_id,
+                session.app,
+                session.namespace,
+                session.status,
+            ),
+            {session.id: session.updated_at},
+        )
+        await pipe.execute()
+        await self._refresh_session_ttl(
+            session.id,
+            session.tenant_id,
+            session.user_id,
+            session.app,
+            session.namespace,
+        )
+        self._warn_if_large(session.id, session.message_count)
 
     async def _get_meta(
         self,
@@ -519,11 +704,23 @@ class RedisSessionStore(SessionStore):
             await self._redis.hgetall(_session_meta_key(tenant_id, user_id, app, namespace, session_id))
         )
 
-    def _expire_session_keys(self, pipe: Any, meta_key: str, messages_key: str) -> None:
+    async def _chunk_keys(self, chunk_index_key: str) -> list[str]:
+        keys = await self._redis.smembers(chunk_index_key)
+        return sorted(keys, key=_chunk_no_from_key)
+
+    def _expire_session_keys(
+        self,
+        pipe: Any,
+        meta_key: str,
+        chunk_index_key: str,
+        chunk_keys: list[str] | tuple[str, ...],
+    ) -> None:
         if self._session_ttl_seconds <= 0:
             return
         pipe.expire(meta_key, self._session_ttl_seconds)
-        pipe.expire(messages_key, self._session_ttl_seconds)
+        pipe.expire(chunk_index_key, self._session_ttl_seconds)
+        for chunk_key in chunk_keys:
+            pipe.expire(chunk_key, self._session_ttl_seconds)
 
     async def _refresh_session_ttl(
         self,
@@ -535,13 +732,59 @@ class RedisSessionStore(SessionStore):
     ) -> None:
         if self._session_ttl_seconds <= 0:
             return
+        chunk_index_key = _session_message_chunks_key(tenant_id, user_id, app, namespace, session_id)
+        chunk_keys = await self._chunk_keys(chunk_index_key)
         pipe = self._redis.pipeline()
         self._expire_session_keys(
             pipe,
             _session_meta_key(tenant_id, user_id, app, namespace, session_id),
-            _session_messages_key(tenant_id, user_id, app, namespace, session_id),
+            chunk_index_key,
+            chunk_keys,
         )
         await pipe.execute()
+
+    async def _acquire_session_lock(
+        self,
+        tenant_id: str,
+        user_id: str,
+        app: str,
+        namespace: str,
+        session_id: str,
+    ) -> str:
+        lock_key = _session_lock_key(tenant_id, user_id, app, namespace, session_id)
+        token = uuid.uuid4().hex
+        for _ in range(_LOCK_MAX_ATTEMPTS):
+            acquired = await self._redis.set(lock_key, token, nx=True, px=_LOCK_TTL_MS)
+            if acquired:
+                return token
+            await asyncio.sleep(_LOCK_RETRY_SECONDS)
+        raise TimeoutError(f"Timed out acquiring Redis session lock: {session_id}")
+
+    async def _release_session_lock(
+        self,
+        tenant_id: str,
+        user_id: str,
+        app: str,
+        namespace: str,
+        session_id: str,
+        token: str,
+    ) -> None:
+        lock_key = _session_lock_key(tenant_id, user_id, app, namespace, session_id)
+        script = """
+        if redis.call("GET", KEYS[1]) == ARGV[1] then
+            return redis.call("DEL", KEYS[1])
+        end
+        return 0
+        """
+        await self._redis.eval(script, 1, lock_key, token)
+
+    def _warn_if_large(self, session_id: str, message_count: int) -> None:
+        if self._warn_session_messages and message_count >= self._warn_session_messages:
+            logger.warning(
+                "Redis session %s has %d messages; Redis-only mode still grows total memory",
+                session_id,
+                message_count,
+            )
 
 
 class RedisMemoryStore(MemoryStore):
@@ -764,6 +1007,61 @@ class RedisMemoryStore(MemoryStore):
 
 def _dump_message(message: dict[str, Any]) -> str:
     return json.dumps(message, ensure_ascii=False)
+
+
+def _normalize_range(start: int, end: int, count: int) -> tuple[int, int]:
+    if count <= 0:
+        return (0, -1)
+    first = count + start if start < 0 else start
+    last = count + end if end < 0 else end
+    first = max(0, first)
+    last = min(count - 1, last)
+    return first, last
+
+
+def _chunk_count(message_count: int, chunk_size: int) -> int:
+    if message_count <= 0:
+        return 0
+    return ((message_count - 1) // chunk_size) + 1
+
+
+def _chunk_ranges(first: int, last: int, chunk_size: int) -> list[tuple[int, int, int]]:
+    ranges = []
+    first_chunk = first // chunk_size
+    last_chunk = last // chunk_size
+    for chunk_no in range(first_chunk, last_chunk + 1):
+        chunk_first = chunk_no * chunk_size
+        local_start = max(first, chunk_first) - chunk_first
+        local_end = min(last, chunk_first + chunk_size - 1) - chunk_first
+        ranges.append((chunk_no, local_start, local_end))
+    return ranges
+
+
+def _group_messages_by_chunk(
+    messages: list[dict[str, Any]],
+    start_seq: int,
+    chunk_size: int,
+) -> dict[int, list[dict[str, Any]]]:
+    grouped: dict[int, list[dict[str, Any]]] = {}
+    for offset, message in enumerate(messages):
+        chunk_no = (start_seq + offset) // chunk_size
+        grouped.setdefault(chunk_no, []).append(message)
+    return grouped
+
+
+def _session_chunk_size(session: Session, default: int) -> int:
+    try:
+        value = int(session.metadata.get("message_chunk_size", default))
+    except (TypeError, ValueError):
+        value = default
+    return value if value >= 1 else default
+
+
+def _chunk_no_from_key(key: str) -> int:
+    try:
+        return int(key.rsplit(":chunk:", 1)[1])
+    except (IndexError, ValueError):
+        return -1
 
 
 def _first_user_title(messages: list[dict[str, Any]]) -> str:

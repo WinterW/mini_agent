@@ -148,7 +148,14 @@ uv sync --extra redis
 MEMORY_BACKEND=redis
 MEMORY_REDIS_URL=redis://localhost:6379/0
 MEMORY_REDIS_SESSION_TTL_SECONDS=2592000
+MEMORY_REDIS_SESSION_MESSAGE_CHUNK_SIZE=256
+MEMORY_SESSION_FULL_READ_MAX_MESSAGES=2000
 ```
+
+Redis session messages are stored in chunked lists to avoid single-key large
+values. Redis-only keeps complete active-session history, so total Redis memory
+can still grow; use PostgreSQL as the eventual session fact source when strict
+long-term retention and memory control are required.
 
 For Redis Cluster, use cluster mode and the v2 hash-tagged key schema:
 

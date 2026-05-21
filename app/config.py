@@ -51,6 +51,9 @@ class Settings(BaseSettings):
     MEMORY_REDIS_SESSION_TTL_SECONDS: int = 30 * 24 * 60 * 60
     MEMORY_REDIS_REFRESH_TTL_ON_READ: bool = True
     MEMORY_REDIS_MEMORY_TTL_SECONDS: int = 0
+    MEMORY_REDIS_SESSION_MESSAGE_CHUNK_SIZE: int = 256
+    MEMORY_SESSION_FULL_READ_MAX_MESSAGES: int = 2000
+    MEMORY_REDIS_WARN_SESSION_MESSAGES: int = 20_000
     MEMORY_POSTGRES_DSN: str = ""
     MEMORY_POSTGRES_MIN_POOL_SIZE: int = 1
     MEMORY_POSTGRES_MAX_POOL_SIZE: int = 10
@@ -108,6 +111,12 @@ class Settings(BaseSettings):
             raise ValueError("MEMORY_REDIS_SESSION_TTL_SECONDS must be >= 0")
         if self.MEMORY_REDIS_MEMORY_TTL_SECONDS < 0:
             raise ValueError("MEMORY_REDIS_MEMORY_TTL_SECONDS must be >= 0")
+        if self.MEMORY_REDIS_SESSION_MESSAGE_CHUNK_SIZE < 1:
+            raise ValueError("MEMORY_REDIS_SESSION_MESSAGE_CHUNK_SIZE must be >= 1")
+        if self.MEMORY_SESSION_FULL_READ_MAX_MESSAGES < 0:
+            raise ValueError("MEMORY_SESSION_FULL_READ_MAX_MESSAGES must be >= 0")
+        if self.MEMORY_REDIS_WARN_SESSION_MESSAGES < 0:
+            raise ValueError("MEMORY_REDIS_WARN_SESSION_MESSAGES must be >= 0")
         if self.MEMORY_POSTGRES_MIN_POOL_SIZE < 1:
             raise ValueError("MEMORY_POSTGRES_MIN_POOL_SIZE must be >= 1")
         if self.MEMORY_POSTGRES_MAX_POOL_SIZE < self.MEMORY_POSTGRES_MIN_POOL_SIZE:
