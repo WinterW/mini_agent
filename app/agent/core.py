@@ -6,7 +6,7 @@ import logging
 from collections.abc import AsyncIterator
 from typing import TYPE_CHECKING
 
-from ..tools import REGISTRY, ToolError, visible_specs
+from ..tools import REGISTRY, ToolError, configured_registry
 from ..tools.registry import ToolRegistry
 from .messages import Event, Message, ToolCall
 from .prompts import DEFAULT_SYSTEM_PROMPT, render_skills_block
@@ -46,7 +46,7 @@ class Agent:
         history: list[Message] | None = None,
     ) -> None:
         self.provider = provider
-        self.tools = tool_registry
+        self.tools = configured_registry() if tool_registry is REGISTRY else tool_registry
         self.skills = skill_registry
         self.max_steps = max_steps
         self.tool_timeout = tool_timeout
@@ -76,13 +76,6 @@ class Agent:
             active_allow = self.skills.active_allowed_tools()
             if active_allow is not None:
                 allow = set(active_allow)
-        if self.tools is REGISTRY:
-            schemas = [
-                t.to_openai_schema()
-                for t in visible_specs()
-                if allow is None or t.name in allow
-            ]
-            return schemas
         return self.tools.to_openai_schemas(allow=allow)
 
     async def run(self, user_input: str | None = None) -> AsyncIterator[Event]:

@@ -977,6 +977,7 @@ class TestContextCompactors:
         class Provider:
             async def stream(self, messages, tools):
                 assert all(isinstance(m, Message) for m in messages)
+                assert "Update the rolling session summary" in messages[0].content
                 assert "old summary" in messages[1].content
                 assert "message 0" in messages[1].content
                 assert "message 9" in messages[1].content
@@ -987,6 +988,17 @@ class TestContextCompactors:
         msgs = [{"role": "user", "content": f"message {i} " + "x" * 200} for i in range(10)]
         summary = await summarizer.summarize("old summary", msgs)
         assert summary == "short summary"
+
+    async def test_llm_summarizer_accepts_custom_system_prompt(self):
+        class Provider:
+            async def stream(self, messages, tools):
+                assert messages[0].content == "custom summary prompt"
+                yield Event("token", {"text": "custom summary"})
+                yield Event("done", None)
+
+        summarizer = LLMSummarizer(Provider(), system_prompt="custom summary prompt")
+        summary = await summarizer.summarize("old", [{"role": "user", "content": "new"}])
+        assert summary == "custom summary"
 
     async def test_summary_strategy_does_not_advance_when_summarizer_fails(self):
         class FailingSummarizer:
@@ -1027,6 +1039,17 @@ class TestMemoryConfig:
         assert settings.MEMORY_CONTEXT_STRATEGY == "summary"
         assert settings.MEMORY_SUMMARY_TRIGGER_MESSAGES == 10
         assert settings.MEMORY_CONTEXT_KEEP_MESSAGES == 3
+
+    def test_summary_prompt_file_takes_precedence(self, tmp_path):
+        prompt_file = tmp_path / "summary_prompt.txt"
+        prompt_file.write_text("prompt from file", encoding="utf-8")
+
+        settings = Settings(
+            MEMORY_SUMMARY_SYSTEM_PROMPT="prompt from env",
+            MEMORY_SUMMARY_PROMPT_FILE=str(prompt_file),
+        )
+
+        assert settings.memory_summary_prompt == "prompt from file"
 
     def test_config_rejects_invalid_strategy(self):
         with pytest.raises(ValidationError):

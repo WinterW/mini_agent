@@ -47,6 +47,7 @@ class DefaultOrchestrator:
         provider_name: str | None = None,
         model: str | None = None,
         max_steps: int | None = None,
+        tool_names: set[str] | None = None,
     ) -> AsyncIterator[Event]:
         """Execute the full orchestration pipeline.
 
@@ -87,6 +88,7 @@ class DefaultOrchestrator:
             provider_name=provider_name,
             model=model,
             max_steps=max_steps,
+            tool_names=tool_names,
             on_new_messages=run_new_messages.extend,
         ):
             yield ev

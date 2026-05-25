@@ -74,9 +74,10 @@ class AgentRunner:
         """
         self._last_new_messages = []
 
-        provider = get_provider(provider_name or self.default_provider)
-        if model or self.default_model:
-            provider.model = model or self.default_model  # type: ignore[attr-defined]
+        provider = get_provider(
+            provider_name or self.default_provider,
+            model=model or self.default_model or None,
+        )
 
         registry = self.tool_registry
         if tool_names is not None:

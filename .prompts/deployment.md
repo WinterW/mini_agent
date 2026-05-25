@@ -105,7 +105,7 @@ Disable response buffering and any minify/compress feature on this route.
 - [ ] Set a real `LLM_API_KEY` (or `ANTHROPIC_API_KEY`) — never commit secrets; mount via Docker secrets or env.
 - [ ] Tighten `SKILLS_TRUSTED_PATHS` to a curated set; do **not** include third-party paths blindly.
 - [ ] Set `TOOL_WORKSPACE_ROOTS` to only mounted work directories.
-- [ ] Prefer `ENABLE_SHELL_TOOL=false` unless shell execution is required.
+- [ ] Prefer `TOOL_MODE=none` or a tight `TOOL_MODE=allowlist` for service deployments.
 - [ ] Use `HTTP_FETCH_ALLOWED_HOSTS` for known-domain fetch workflows; keep `HTTP_FETCH_ALLOW_PRIVATE_IPS=false`.
 - [ ] Mount the secrets file read-only.
 - [ ] Reverse proxy with TLS termination.

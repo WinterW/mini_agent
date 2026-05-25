@@ -20,6 +20,7 @@ import pytest
 
 from app.agent import Agent, Message, ToolCall
 from app.agent.messages import Event
+from app.config import get_settings
 
 
 class ScriptedProvider:
@@ -111,6 +112,28 @@ async def test_agent_no_tool_call_finishes_immediately():
     events = [ev async for ev in agent.run("hi")]
     assert events[-1].type == "done"
     assert any(e.type == "token" for e in events)
+
+
+@pytest.mark.asyncio
+async def test_agent_tool_mode_none_blocks_unadvertised_tool_calls(monkeypatch):
+    monkeypatch.setenv("TOOL_MODE", "none")
+    get_settings.cache_clear()
+    provider = ScriptedProvider(
+        [
+            [
+                Event("tool_call", ToolCall(id="c1", name="fs_list", arguments={"path": "."})),
+                Event("done", None),
+            ],
+            [Event("done", None)],
+        ]
+    )
+
+    agent = Agent(provider=provider, max_steps=2)
+    events = [ev async for ev in agent.run("try a tool")]
+
+    assert provider.calls[0][1] == []
+    result = next(e for e in events if e.type == "tool_result")
+    assert "Unknown tool: fs_list" in result.data["result"]
 
 
 @pytest.mark.asyncio

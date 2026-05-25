@@ -5,6 +5,7 @@ from fastapi.testclient import TestClient
 from app.agent.messages import Event
 from app.api import chat, health, sessions
 from app.api.chat import ChatRequest, _incoming_messages
+from app.config import get_settings
 from app.extensions import include_service_modules
 from app.main import app
 from app.memory.compactor import RecentWindowCompactor, SummaryCompactor
@@ -37,6 +38,17 @@ def test_personal_chat_rejects_client_scope_override():
         },
     )
     assert resp.status_code == 422
+
+
+def test_tools_endpoint_respects_tool_mode_none(monkeypatch):
+    monkeypatch.setenv("TOOL_MODE", "none")
+    get_settings.cache_clear()
+
+    client = TestClient(app)
+    resp = client.get("/api/tools")
+
+    assert resp.status_code == 200
+    assert resp.json() == {"tools": []}
 
 
 def test_add_memory_rejects_empty_content():

@@ -28,6 +28,7 @@ from .runner import AgentRunner
 from .skills.loader import SkillLoader
 from .skills.registry import SkillRegistry
 from .skills.source import GitSource, LocalDirSource, SkillSource
+from .tools import configured_registry
 
 logger = logging.getLogger(__name__)
 
@@ -142,7 +143,13 @@ def init_memory() -> MemoryManager | None:
         from .providers import get_provider
 
         compactor = SummaryCompactor(
-            LLMSummarizer(get_provider()),
+            LLMSummarizer(
+                get_provider(
+                    settings.MEMORY_SUMMARY_PROVIDER or settings.LLM_PROVIDER,
+                    model=settings.MEMORY_SUMMARY_MODEL or settings.LLM_MODEL,
+                ),
+                system_prompt=settings.memory_summary_prompt,
+            ),
             trigger_messages=settings.MEMORY_SUMMARY_TRIGGER_MESSAGES,
             keep_messages=settings.MEMORY_CONTEXT_KEEP_MESSAGES,
         )
@@ -190,6 +197,7 @@ def get_agent_runner() -> AgentRunner:
     if _agent_runner is None:
         settings = get_settings()
         _agent_runner = AgentRunner(
+            tool_registry=configured_registry(),
             skill_registry=get_skill_registry(),
             default_provider=settings.LLM_PROVIDER,
             default_model=settings.LLM_MODEL,

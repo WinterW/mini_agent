@@ -4,8 +4,8 @@ from __future__ import annotations
 
 import pytest
 
-from app.config import get_settings
-from app.tools import REGISTRY, visible_specs
+from app.config import Settings, get_settings
+from app.tools import REGISTRY, configured_registry, visible_specs
 from app.tools.http_fetch import _validate_url
 from app.tools.registry import ToolError, tool
 
@@ -99,14 +99,44 @@ async def test_fs_rejects_symlink_escape(monkeypatch, tmp_path):
         resolve_workspace_path(str(link), must_exist=True)
 
 
-@pytest.mark.asyncio
-async def test_shell_can_be_disabled(monkeypatch):
-    monkeypatch.setenv("ENABLE_SHELL_TOOL", "false")
+def test_tool_mode_none_hides_all_tools(monkeypatch):
+    monkeypatch.setenv("TOOL_MODE", "none")
     get_settings.cache_clear()
 
-    assert "shell" not in {spec.name for spec in visible_specs()}
-    with pytest.raises(ToolError, match="disabled"):
-        await REGISTRY.invoke("shell", {"cmd": "echo no"})
+    assert visible_specs() == []
+    assert configured_registry().names() == []
+
+
+@pytest.mark.asyncio
+async def test_tool_mode_none_blocks_agent_registry_invocation(monkeypatch):
+    monkeypatch.setenv("TOOL_MODE", "none")
+    get_settings.cache_clear()
+
+    with pytest.raises(ToolError, match="Unknown tool"):
+        await configured_registry().invoke("shell", {"cmd": "echo no"})
+
+
+def test_tool_allowlist_and_denylist(monkeypatch):
+    monkeypatch.setenv("TOOL_MODE", "allowlist")
+    monkeypatch.setenv("TOOL_ALLOWLIST", "fs_read,fs_list,shell")
+    monkeypatch.setenv("TOOL_DENYLIST", "shell")
+    get_settings.cache_clear()
+
+    names = {spec.name for spec in visible_specs()}
+    assert names == {"fs_read", "fs_list"}
+
+
+def test_tool_config_rejects_unknown_tool(monkeypatch):
+    monkeypatch.setenv("TOOL_DENYLIST", "does_not_exist")
+    get_settings.cache_clear()
+
+    with pytest.raises(ValueError, match="Unknown configured tool"):
+        visible_specs()
+
+
+def test_tool_mode_rejects_invalid_value():
+    with pytest.raises(ValueError):
+        Settings(TOOL_MODE="everything")
 
 
 @pytest.mark.asyncio

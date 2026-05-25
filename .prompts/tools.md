@@ -85,7 +85,7 @@ Edit tools automatically run a fast syntax lint (`ruff check --select E9,F63,F7,
 | `shell`           | Run a shell command, return stdout/stderr (capped 64KiB).    |
 | `http_fetch`      | HTTP GET a URL (capped 256KiB).                              |
 
-`shell` is controlled by `ENABLE_SHELL_TOOL` and always runs from `SHELL_WORKING_DIR`. `http_fetch` rejects private/local resolved IPs unless `HTTP_FETCH_ALLOW_PRIVATE_IPS=true`, and can be restricted with `HTTP_FETCH_ALLOWED_HOSTS`.
+Tool exposure is controlled globally with `TOOL_MODE=all|none|allowlist`, `TOOL_ALLOWLIST`, and `TOOL_DENYLIST`. `shell` always runs from `SHELL_WORKING_DIR` when exposed. `http_fetch` rejects private/local resolved IPs unless `HTTP_FETCH_ALLOW_PRIVATE_IPS=true`, and can be restricted with `HTTP_FETCH_ALLOWED_HOSTS`.
 
 ### Skills
 

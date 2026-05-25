@@ -16,6 +16,7 @@ from app.runner import AgentRunner
 ZHAOPIN_TENANT = "ok"
 ZHAOPIN_APP = "zhaopin"
 ZHAOPIN_NAMESPACE = "default"
+ZHAOPIN_ALLOWED_TOOLS = {"http_fetch", "list_skills", "load_skill"}
 
 
 class ZhaopinServiceOrchestrator:
@@ -66,5 +67,6 @@ class ZhaopinServiceOrchestrator:
             user_id=user_id,
             app=ZHAOPIN_APP,
             system_prompt=system_prompt,
+            tool_names=ZHAOPIN_ALLOWED_TOOLS,
         ):
             yield event

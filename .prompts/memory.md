@@ -60,6 +60,10 @@ MEMORY_NAMESPACE=default
 MEMORY_CONTEXT_STRATEGY=recent # "full" | "recent" | "summary"
 MEMORY_CONTEXT_KEEP_MESSAGES=50
 MEMORY_SUMMARY_TRIGGER_MESSAGES=120
+MEMORY_SUMMARY_PROVIDER=
+MEMORY_SUMMARY_MODEL=
+MEMORY_SUMMARY_SYSTEM_PROMPT=
+MEMORY_SUMMARY_PROMPT_FILE=
 ```
 
 When `MEMORY_BACKEND=""` (default), the entire system is not initialized — zero overhead.
@@ -72,7 +76,7 @@ Backend positioning:
 - `redis`: Redis v2 service backend. Session metadata is stored separately from chunked append-only message lists, list/detail/context reads avoid full-history work unless requested, all scope keys use Redis Cluster hash tags, and session meta/message chunks have TTL by default. Long-term memory uses bounded ZSET indexes plus the generic `KeywordRetriever`; RediSearch/vector search is intentionally not part of this backend.
 - `postgres`: durable service backend using asyncpg, normalized session messages, JSONB metadata/tags, and relational indexes. It is the preferred built-in direction for service long-term memory and complete durable storage; pgvector/semantic search is intentionally left for a later retriever.
 
-SQLite stores serialize access through an async lock per store instance. FTS queries are tokenized and quoted before reaching SQLite so punctuation in user queries does not break search syntax. `MEMORY_CONTEXT_STRATEGY=summary` calls providers with the internal `Message` model, matching normal provider contracts.
+SQLite stores serialize access through an async lock per store instance. FTS queries are tokenized and quoted before reaching SQLite so punctuation in user queries does not break search syntax. `MEMORY_CONTEXT_STRATEGY=summary` calls providers with the internal `Message` model, matching normal provider contracts. Summary can use `MEMORY_SUMMARY_PROVIDER` / `MEMORY_SUMMARY_MODEL` and a custom env/file prompt; empty values reuse the main agent provider and model.
 
 File stores write metadata and memory records atomically through a temporary file and reject unsafe path segments such as `..` or embedded separators. SQLite and PostgreSQL store session messages separately from session metadata so lists and recent-window loads do not read full transcripts. Redis stores encode all scope/id/tag segments before building keys and use same-slot pipelines/ZSET indexes instead of global scans.
 

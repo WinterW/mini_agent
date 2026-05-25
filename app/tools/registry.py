@@ -109,9 +109,8 @@ class ToolRegistry:
     def subset(self, names: set[str]) -> ToolRegistry:
         """Return a new registry containing only the named tools."""
         sub = ToolRegistry()
-        for name in names:
-            spec = self._tools.get(name)
-            if spec is not None:
+        for name, spec in self._tools.items():
+            if name in names:
                 sub._tools[name] = spec
         return sub
 

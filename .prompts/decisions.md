@@ -89,7 +89,7 @@ Each ADR follows the **Context / Decision / Consequences** template.
 
 **Context.** A general-purpose agent with file, shell, and HTTP tools is useful locally but risky when left with ambient access to the whole host filesystem or network. The original minimal implementation trusted tool arguments directly.
 
-**Decision.** Constrain filesystem/edit/search tools to `TOOL_WORKSPACE_ROOTS`, resolve symlinks before access, run shell commands only when `ENABLE_SHELL_TOOL=true` from `SHELL_WORKING_DIR`, and block HTTP fetches to private/local IPs unless explicitly allowed. Domain allowlisting is available through `HTTP_FETCH_ALLOWED_HOSTS`.
+**Decision.** Constrain filesystem/edit/search tools to `TOOL_WORKSPACE_ROOTS`, resolve symlinks before access, expose tools through `TOOL_MODE` / allow-deny lists, run shell commands from `SHELL_WORKING_DIR` when exposed, and block HTTP fetches to private/local IPs unless explicitly allowed. Domain allowlisting is available through `HTTP_FETCH_ALLOWED_HOSTS`.
 
 **Consequences.**
 - Pro: safer defaults for long-running and containerized deployments.

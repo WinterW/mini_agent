@@ -36,7 +36,7 @@ async def lifespan(app: FastAPI):
     n = await init_skills()
     mm = init_memory()
     mem_status = f"backend={mm.sessions.__class__.__name__}" if mm else "disabled"
-    logger.info("ready: %d skills, %d tools, memory=%s", n, len(tools.REGISTRY.names()), mem_status)
+    logger.info("ready: %d skills, %d tools, memory=%s", n, len(tools.visible_specs()), mem_status)
     try:
         yield
     finally:

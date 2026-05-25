@@ -9,6 +9,10 @@ from .models import Session
 from .protocol import CompactedContext, SessionStore
 
 _SUMMARY_UNTIL = "summary_until"
+DEFAULT_SUMMARY_SYSTEM_PROMPT = (
+    "Update the rolling session summary using the existing summary and the new conversation messages. "
+    "Preserve important user facts, decisions, tasks, constraints, and unresolved context. Be concise."
+)
 
 
 class Summarizer(Protocol):
@@ -168,8 +172,9 @@ class SummaryCompactor:
 class LLMSummarizer:
     """LLM-backed rolling session summarizer."""
 
-    def __init__(self, provider: Any) -> None:
+    def __init__(self, provider: Any, *, system_prompt: str = "") -> None:
         self._provider = provider
+        self._system_prompt = system_prompt.strip() or DEFAULT_SUMMARY_SYSTEM_PROMPT
 
     async def summarize(
         self,
@@ -179,11 +184,7 @@ class LLMSummarizer:
         if not delta_messages:
             return existing_summary
         prompt_msgs = [
-            Message(
-                "system",
-                "Update the rolling session summary using the existing summary and the new conversation messages. "
-                "Preserve important user facts, decisions, tasks, constraints, and unresolved context. Be concise.",
-            ),
+            Message("system", self._system_prompt),
             Message("user", _format_summary_prompt(existing_summary, delta_messages)),
         ]
         text_parts: list[str] = []

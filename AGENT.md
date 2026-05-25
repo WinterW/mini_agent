@@ -31,7 +31,8 @@ A minimal but complete general-purpose LLM agent: Python + FastAPI + a single-fi
 
 ## Tool safety env
 - `TOOL_WORKSPACE_ROOTS=.` limits fs/edit/search roots.
-- `ENABLE_SHELL_TOOL=true` and `SHELL_WORKING_DIR=.` control shell availability and cwd.
+- `TOOL_MODE=all|none|allowlist`, `TOOL_ALLOWLIST=`, and `TOOL_DENYLIST=` control tool exposure.
+- `SHELL_WORKING_DIR=.` controls shell cwd when `shell` is exposed.
 - `HTTP_FETCH_ALLOWED_HOSTS=` and `HTTP_FETCH_ALLOW_PRIVATE_IPS=false` constrain outbound fetches.
 
 ## Documentation index (read on demand)

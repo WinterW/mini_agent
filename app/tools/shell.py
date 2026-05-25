@@ -14,8 +14,6 @@ _MAX_OUTPUT = 64 * 1024  # 64KiB cap to keep tool messages tractable for the mod
 async def shell(cmd: str, timeout: int = 30) -> str:
     """Run a shell command and return its combined stdout/stderr (truncated to 64KiB)."""
     settings = get_settings()
-    if not settings.ENABLE_SHELL_TOOL:
-        raise ToolError("shell tool is disabled by ENABLE_SHELL_TOOL")
     if not cmd or not cmd.strip():
         raise ToolError("cmd must be non-empty")
     cwd = settings.shell_working_dir

@@ -25,10 +25,11 @@ class LLMProvider(Protocol):
     ) -> AsyncIterator[Event]: ...
 
 
-def get_provider(name: str | None = None) -> LLMProvider:
+def get_provider(name: str | None = None, *, model: str | None = None) -> LLMProvider:
     """Factory: read .env and return the configured provider.
 
-    ``name`` overrides ``LLM_PROVIDER`` if given.
+    ``name`` overrides ``LLM_PROVIDER`` if given. ``model`` overrides
+    ``LLM_MODEL`` for this provider instance.
     """
     from ..config import get_settings
 
@@ -39,7 +40,7 @@ def get_provider(name: str | None = None) -> LLMProvider:
         from .openai_compat import OpenAICompatProvider
 
         return OpenAICompatProvider(
-            model=settings.LLM_MODEL,
+            model=model or settings.LLM_MODEL,
             api_key=settings.LLM_API_KEY or "EMPTY",
             base_url=settings.LLM_BASE_URL or None,
         )
@@ -47,7 +48,7 @@ def get_provider(name: str | None = None) -> LLMProvider:
         from .anthropic_p import AnthropicProvider
 
         return AnthropicProvider(
-            model=settings.LLM_MODEL,
+            model=model or settings.LLM_MODEL,
             api_key=settings.ANTHROPIC_API_KEY,
         )
     raise ValueError(f"Unknown LLM provider: {provider_name}")

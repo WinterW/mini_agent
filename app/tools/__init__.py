@@ -6,18 +6,40 @@ generation and registry insertion automatically.
 """
 
 from . import edit, fs, http_fetch, search, shell  # noqa: F401  (side-effect: register tools)
-from .registry import REGISTRY, ToolError, ToolSpec, tool
+from .registry import REGISTRY, ToolError, ToolRegistry, ToolSpec, tool
+
+
+def enabled_tool_names() -> set[str]:
+    """Return tool names allowed by current global tool settings."""
+    from ..config import get_settings
+
+    settings = get_settings()
+    registered = set(REGISTRY.names())
+    allowlist = settings.tool_allowlist
+    denylist = settings.tool_denylist
+    unknown = (allowlist | denylist) - registered
+    if unknown:
+        names = ", ".join(sorted(unknown))
+        raise ValueError(f"Unknown configured tool name(s): {names}")
+
+    if settings.TOOL_MODE == "none":
+        names: set[str] = set()
+    elif settings.TOOL_MODE == "allowlist":
+        names = set(allowlist)
+    else:
+        names = set(registered)
+    return names - denylist
+
+
+def configured_registry() -> ToolRegistry:
+    """Return the registry exposed to agents under current settings."""
+    return REGISTRY.subset(enabled_tool_names())
 
 
 def visible_specs() -> list[ToolSpec]:
     """Return tools that should be exposed under current settings."""
-    from ..config import get_settings
-
-    settings = get_settings()
-    specs = REGISTRY.all()
-    if not settings.ENABLE_SHELL_TOOL:
-        specs = [s for s in specs if s.name != "shell"]
-    return specs
+    names = enabled_tool_names()
+    return [s for s in REGISTRY.all() if s.name in names]
 
 
-__all__ = ["REGISTRY", "ToolError", "tool", "visible_specs"]
+__all__ = ["REGISTRY", "ToolError", "configured_registry", "enabled_tool_names", "tool", "visible_specs"]

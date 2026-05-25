@@ -8,7 +8,7 @@
 ## Features
 
 - **Multi-provider, low coupling.** OpenAI, Anthropic, OpenAI-compatible (DeepSeek / Qwen / vLLM), and local Ollama — all behind a single 1-method `LLMProvider` protocol.
-- **Tool calling.** `shell`, `fs_read` / `fs_write` / `fs_list`, `str_replace` / `insert_lines` / `create_file`, `grep` / `find_files`, `http_fetch` ship built-in. Filesystem tools are constrained by `TOOL_WORKSPACE_ROOTS`; `shell` and `http_fetch` have explicit safety switches. Edit tools auto-verify code with lint.
+- **Tool calling.** `shell`, `fs_read` / `fs_write` / `fs_list`, `str_replace` / `insert_lines` / `create_file`, `grep` / `find_files`, `http_fetch` ship built-in. Filesystem tools are constrained by `TOOL_WORKSPACE_ROOTS`; `TOOL_MODE` / allow-deny lists control what the model can see. Edit tools auto-verify code with lint.
 - **Streaming end-to-end.** SSE from the model all the way to the browser, including token deltas, tool calls, and tool results.
 - **SKILL.md ecosystem.** Drop in any directory of `SKILL.md` files (Claude Code / Cursor / Codex compatible). Skills are listed in the system prompt and loaded on demand by the model. Trust domains and `allowed-tools` provide a sane safety floor.
 - **Session & Memory.** Optional tiered memory system: session persistence (InMemory/File/SQLite/Redis), long-term facts retrieval, context compaction. File/SQLite are suitable for personal assistants and local service tests; Redis v2 is the early online-service backend, with split backends reserved for later mixed storage.
@@ -220,13 +220,26 @@ By default, filesystem/edit/search tools can only access the current project roo
 
 ```bash
 TOOL_WORKSPACE_ROOTS=.
-ENABLE_SHELL_TOOL=true
+TOOL_MODE=all
+TOOL_ALLOWLIST=
+TOOL_DENYLIST=
 SHELL_WORKING_DIR=.
 HTTP_FETCH_ALLOWED_HOSTS=
 HTTP_FETCH_ALLOW_PRIVATE_IPS=false
 ```
 
-For production, prefer disabling `shell`, mounting only explicit working directories, and using `HTTP_FETCH_ALLOWED_HOSTS` when the agent should fetch from known domains only.
+Use `TOOL_MODE=none` for a no-tool agent. Use `TOOL_MODE=allowlist` with `TOOL_ALLOWLIST=fs_read,fs_list,grep` to expose only named tools. For production, prefer denylisting write/shell/script tools, mounting only explicit working directories, and using `HTTP_FETCH_ALLOWED_HOSTS` when the agent should fetch from known domains only.
+
+When `MEMORY_CONTEXT_STRATEGY=summary`, summary generation can use a dedicated model and prompt:
+
+```bash
+MEMORY_SUMMARY_PROVIDER=
+MEMORY_SUMMARY_MODEL=
+MEMORY_SUMMARY_SYSTEM_PROMPT=
+MEMORY_SUMMARY_PROMPT_FILE=
+```
+
+Empty provider/model values reuse the main agent `LLM_PROVIDER` / `LLM_MODEL`; a prompt file takes precedence over the inline prompt.
 
 ## Documentation
 

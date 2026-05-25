@@ -27,7 +27,9 @@ class Settings(BaseSettings):
     TOOL_TIMEOUT: int = 60
     SYSTEM_PROMPT: str = ""
     TOOL_WORKSPACE_ROOTS: str = "."
-    ENABLE_SHELL_TOOL: bool = True
+    TOOL_MODE: str = "all"
+    TOOL_ALLOWLIST: str = ""
+    TOOL_DENYLIST: str = ""
     SHELL_WORKING_DIR: str = "."
     HTTP_FETCH_ALLOWED_HOSTS: str = ""
     HTTP_FETCH_ALLOW_PRIVATE_IPS: bool = False
@@ -46,6 +48,10 @@ class Settings(BaseSettings):
     MEMORY_CONTEXT_STRATEGY: str = "recent"
     MEMORY_CONTEXT_KEEP_MESSAGES: int = 50
     MEMORY_SUMMARY_TRIGGER_MESSAGES: int = 120
+    MEMORY_SUMMARY_PROVIDER: str = ""
+    MEMORY_SUMMARY_MODEL: str = ""
+    MEMORY_SUMMARY_SYSTEM_PROMPT: str = ""
+    MEMORY_SUMMARY_PROMPT_FILE: str = ""
     MEMORY_REDIS_URL: str = "redis://localhost:6379/0"
     MEMORY_REDIS_CLUSTER: bool = False
     MEMORY_REDIS_SESSION_TTL_SECONDS: int = 30 * 24 * 60 * 60
@@ -84,8 +90,23 @@ class Settings(BaseSettings):
         return _parse_paths(self.TOOL_WORKSPACE_ROOTS)
 
     @property
+    def tool_allowlist(self) -> set[str]:
+        return _parse_csv_set(self.TOOL_ALLOWLIST)
+
+    @property
+    def tool_denylist(self) -> set[str]:
+        return _parse_csv_set(self.TOOL_DENYLIST)
+
+    @property
     def shell_working_dir(self) -> Path:
         return Path(self.SHELL_WORKING_DIR).expanduser().resolve()
+
+    @property
+    def memory_summary_prompt(self) -> str:
+        if self.MEMORY_SUMMARY_PROMPT_FILE.strip():
+            path = Path(self.MEMORY_SUMMARY_PROMPT_FILE).expanduser()
+            return path.read_text(encoding="utf-8").strip()
+        return self.MEMORY_SUMMARY_SYSTEM_PROMPT.strip()
 
     @property
     def http_fetch_allowed_hosts(self) -> set[str]:
@@ -101,6 +122,14 @@ class Settings(BaseSettings):
         normalized = value.strip().lower()
         if normalized not in {"full", "recent", "summary"}:
             raise ValueError("MEMORY_CONTEXT_STRATEGY must be one of: full, recent, summary")
+        return normalized
+
+    @field_validator("TOOL_MODE")
+    @classmethod
+    def validate_tool_mode(cls, value: str) -> str:
+        normalized = value.strip().lower()
+        if normalized not in {"all", "none", "allowlist"}:
+            raise ValueError("TOOL_MODE must be one of: all, none, allowlist")
         return normalized
 
     @model_validator(mode="after")
@@ -141,6 +170,10 @@ def _parse_paths(value: str) -> list[Path]:
             continue
         out.append(Path(piece).expanduser().resolve())
     return out
+
+
+def _parse_csv_set(value: str) -> set[str]:
+    return {s.strip() for s in value.split(",") if s.strip()}
 
 
 @lru_cache(maxsize=1)
