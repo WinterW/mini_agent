@@ -4,15 +4,10 @@ from __future__ import annotations
 
 from typing import Any, Protocol
 
-from ..agent.messages import Message
 from .models import Session
 from .protocol import CompactedContext, SessionStore
 
 _SUMMARY_UNTIL = "summary_until"
-DEFAULT_SUMMARY_SYSTEM_PROMPT = (
-    "Update the rolling session summary using the existing summary and the new conversation messages. "
-    "Preserve important user facts, decisions, tasks, constraints, and unresolved context. Be concise."
-)
 
 
 class Summarizer(Protocol):
@@ -169,33 +164,6 @@ class SummaryCompactor:
         return updated if updated is not None else session
 
 
-class LLMSummarizer:
-    """LLM-backed rolling session summarizer."""
-
-    def __init__(self, provider: Any, *, system_prompt: str = "") -> None:
-        self._provider = provider
-        self._system_prompt = system_prompt.strip() or DEFAULT_SUMMARY_SYSTEM_PROMPT
-
-    async def summarize(
-        self,
-        existing_summary: str,
-        delta_messages: list[dict[str, Any]],
-    ) -> str:
-        if not delta_messages:
-            return existing_summary
-        prompt_msgs = [
-            Message("system", self._system_prompt),
-            Message("user", _format_summary_prompt(existing_summary, delta_messages)),
-        ]
-        text_parts: list[str] = []
-        async for ev in self._provider.stream(prompt_msgs, []):
-            if ev.type == "token":
-                text_parts.append(ev.data.get("text", ""))
-            elif ev.type in ("done", "error"):
-                break
-        return "".join(text_parts).strip()
-
-
 def _summary_block(summary: str) -> str:
     if not summary:
         return ""
@@ -213,13 +181,3 @@ def _summary_until(session: Session, message_count: int | None = None) -> int:
     if value != raw:
         session.metadata[_SUMMARY_UNTIL] = value
     return value
-
-
-def _format_summary_prompt(existing_summary: str, delta_messages: list[dict[str, Any]]) -> str:
-    lines = ["Existing summary:", existing_summary.strip() or "(none)", "", "New messages:"]
-    for message in delta_messages:
-        role = str(message.get("role", "message"))
-        content = str(message.get("content", "")).strip()
-        if content:
-            lines.append(f"{role}: {content}")
-    return "\n".join(lines)

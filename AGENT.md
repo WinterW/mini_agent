@@ -14,6 +14,7 @@ A minimal but complete general-purpose LLM agent: Python + FastAPI + a single-fi
 - Built-in file/edit/search tools must resolve paths through the shared tool policy (`TOOL_WORKSPACE_ROOTS`); shell/http_fetch safety switches live in config.
 - [app/skills/](app/skills/) handles SKILL.md discovery and exposes `list_skills` / `load_skill` / `run_skill_script` as regular tools.
 - [app/memory/](app/memory/) is a standalone package — **must not import** from agent/tools/providers.
+- [app/summarizer.py](app/summarizer.py) adapts the provider message/event contract to memory's provider-neutral `Summarizer` protocol.
 - Memory records are scoped by `tenant_id/user_id/app/namespace`; scenario orchestrators must fix trusted scope server-side for public APIs.
 - [app/runner.py](app/runner.py) is a stateless building block — creates and streams an Agent.
 - [app/orchestrator.py](app/orchestrator.py) is the generic Runner + Memory building block.

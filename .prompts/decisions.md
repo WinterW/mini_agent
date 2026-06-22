@@ -122,3 +122,17 @@ Each ADR follows the **Context / Decision / Consequences** template.
 - Pro: personal assistant and service behavior can evolve independently.
 - Pro: company-specific services can be removed or moved out without touching generic app startup/state.
 - Con: each new business scenario needs a small API route and orchestrator facade.
+
+---
+
+## ADR-010: LLM summarization is an outer memory adapter
+
+**Context.** The memory package is intended to remain reusable and independent from the agent kernel and vendor-facing providers. Its original `LLMSummarizer` constructed agent `Message` objects and consumed provider `Event` objects inside `memory/compactor.py`, violating that boundary.
+
+**Decision.** Keep only the provider-neutral `Summarizer` protocol and compaction policy in `app/memory/`. Move `LLMSummarizer` to `app/summarizer.py`, where it may depend on both memory's protocol and the agent/provider contract. Compose the adapter in `app/state.py` and enforce the boundary with an import test.
+
+**Consequences.**
+- Pro: `app/memory/` can be reused with rule-based, remote, or alternate-framework summarizers without importing the agent kernel.
+- Pro: provider message/event translation has one explicit composition boundary.
+- Pro: future accidental imports from agent/tools/providers into memory fail tests.
+- Con: the application has one additional adapter module to wire during startup.

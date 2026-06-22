@@ -118,6 +118,7 @@ app/
   tools/          # @tool registry + built-in tools
   skills/         # SKILL.md discovery, registry, and tool surface
   memory/         # session management, long-term memory, context compaction (independent package)
+  summarizer.py   # LLM provider adapter for memory's provider-neutral summary protocol
   api/            # FastAPI routes (SSE chat, sessions/memories, health, skills, tools)
   runner.py       # AgentRunner building block (stateless)
   orchestrator.py # DefaultOrchestrator building block (combines Runner + Memory)

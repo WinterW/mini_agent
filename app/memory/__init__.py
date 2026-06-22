@@ -5,7 +5,6 @@ Independent from the agent kernel. Can be used by any Orchestrator.
 
 from .compactor import (
     FullContextCompactor,
-    LLMSummarizer,
     RecentWindowCompactor,
     SummaryCompactor,
 )
@@ -26,7 +25,6 @@ __all__ = [
     "ContextCompactor",
     "FullContextCompactor",
     "KeywordRetriever",
-    "LLMSummarizer",
     "MemoryEntry",
     "MemoryManager",
     "MemoryProvider",

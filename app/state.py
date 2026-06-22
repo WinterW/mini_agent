@@ -16,7 +16,6 @@ import logging
 from .config import get_settings
 from .memory import (
     FullContextCompactor,
-    LLMSummarizer,
     MemoryManager,
     RecentWindowCompactor,
     SummaryCompactor,
@@ -28,6 +27,7 @@ from .runner import AgentRunner
 from .skills.loader import SkillLoader
 from .skills.registry import SkillRegistry
 from .skills.source import GitSource, LocalDirSource, SkillSource
+from .summarizer import LLMSummarizer
 from .tools import configured_registry
 
 logger = logging.getLogger(__name__)
