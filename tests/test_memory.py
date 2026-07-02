@@ -5,18 +5,18 @@ from __future__ import annotations
 import pytest
 from pydantic import ValidationError
 
-from app.config import Settings
-from app.memory.compactor import (
+from mini_agent.config import Settings
+from mini_agent.memory.compactor import (
     FullContextCompactor,
     RecentWindowCompactor,
     SummaryCompactor,
 )
-from app.memory.manager import MemoryManager
-from app.memory.models import MemoryEntry, Session
-from app.memory.retriever import KeywordRetriever
-from app.memory.stores.file_store import FileMemoryStore, FileSessionStore
-from app.memory.stores.memory_store import InMemoryMemoryStore, InMemorySessionStore
-from app.memory.stores.sqlite_store import SQLiteMemoryStore, SQLiteSessionStore
+from mini_agent.memory.manager import MemoryManager
+from mini_agent.memory.models import MemoryEntry, Session
+from mini_agent.memory.retriever import KeywordRetriever
+from mini_agent.memory.stores.file_store import FileMemoryStore, FileSessionStore
+from mini_agent.memory.stores.memory_store import InMemoryMemoryStore, InMemorySessionStore
+from mini_agent.memory.stores.sqlite_store import SQLiteMemoryStore, SQLiteSessionStore
 
 
 def _fake_redis():
@@ -468,13 +468,13 @@ class TestRedisStores:
 
     @pytest.fixture
     def session_store(self, redis_client):
-        from app.memory.stores.redis_store import RedisSessionStore
+        from mini_agent.memory.stores.redis_store import RedisSessionStore
 
         return RedisSessionStore(client=redis_client)
 
     @pytest.fixture
     def memory_store(self, redis_client):
-        from app.memory.stores.redis_store import RedisMemoryStore
+        from mini_agent.memory.stores.redis_store import RedisMemoryStore
 
         return RedisMemoryStore(client=redis_client)
 
@@ -559,7 +559,7 @@ class TestRedisStores:
         assert all(ttl == -1 for ttl in index_ttls)
 
     async def test_session_messages_are_split_into_chunks(self, redis_client):
-        from app.memory.stores.redis_store import RedisSessionStore
+        from mini_agent.memory.stores.redis_store import RedisSessionStore
 
         store = RedisSessionStore(client=redis_client, message_chunk_size=3)
         await store.append_messages(
@@ -587,7 +587,7 @@ class TestRedisStores:
         assert [await redis_client.llen(key) for key in chunk_keys] == [3, 3, 3, 1]
 
     async def test_chunked_session_range_and_recent_reads(self, redis_client):
-        from app.memory.stores.redis_store import RedisSessionStore
+        from mini_agent.memory.stores.redis_store import RedisSessionStore
 
         store = RedisSessionStore(client=redis_client, message_chunk_size=3)
         await store.append_messages(
@@ -606,7 +606,7 @@ class TestRedisStores:
         assert [m["content"] for m in recent] == ["m5", "m6", "m7", "m8", "m9"]
 
     async def test_chunked_session_full_read_limit_omits_messages(self, redis_client):
-        from app.memory.stores.redis_store import RedisSessionStore
+        from mini_agent.memory.stores.redis_store import RedisSessionStore
 
         store = RedisSessionStore(
             client=redis_client,
@@ -630,7 +630,7 @@ class TestRedisStores:
         assert "messages_omitted" not in meta.metadata
 
     async def test_chunked_session_save_rewrites_old_chunks_and_delete_cleans_them(self, redis_client):
-        from app.memory.stores.redis_store import RedisSessionStore
+        from mini_agent.memory.stores.redis_store import RedisSessionStore
 
         store = RedisSessionStore(client=redis_client, message_chunk_size=3)
         await store.save(Session(id="s1", messages=[{"role": "user", "content": f"m{i}"} for i in range(8)]))
@@ -653,7 +653,7 @@ class TestRedisStores:
         assert all(":session:messages:" not in key for key in keys_after_delete)
 
     async def test_redis_refreshes_session_ttl_on_read(self, redis_client):
-        from app.memory.stores.redis_store import RedisSessionStore
+        from mini_agent.memory.stores.redis_store import RedisSessionStore
 
         store = RedisSessionStore(client=redis_client, session_ttl_seconds=60, refresh_ttl_on_read=True)
         await store.append_messages("s1", [{"role": "user", "content": "hello"}])
@@ -851,7 +851,7 @@ class TestSessionStoreSummaryUpdate:
         if request.param == "file":
             return FileSessionStore(tmp_path / "file_store")
         if request.param == "redis":
-            from app.memory.stores.redis_store import RedisSessionStore
+            from mini_agent.memory.stores.redis_store import RedisSessionStore
 
             return RedisSessionStore(client=_fake_redis())
         return SQLiteSessionStore(tmp_path / "test.db")
@@ -1063,7 +1063,7 @@ class TestMemoryConfig:
             Settings(MEMORY_POSTGRES_MIN_POOL_SIZE=5, MEMORY_POSTGRES_MAX_POOL_SIZE=4)
 
     def test_create_stores_supports_redis_backend(self, monkeypatch):
-        from app.memory.stores import create_stores, redis_store
+        from mini_agent.memory.stores import create_stores, redis_store
 
         monkeypatch.setattr(redis_store, "_new_redis_client", lambda _url, **_kwargs: _fake_redis())
 
@@ -1072,8 +1072,28 @@ class TestMemoryConfig:
         assert sessions.__class__.__name__ == "RedisSessionStore"
         assert memories.__class__.__name__ == "RedisMemoryStore"
 
+    async def test_create_stores_places_local_artifacts_under_backend_dirs(self, tmp_path):
+        from mini_agent.memory.stores import create_memory_store, create_session_store
+
+        data_dir = tmp_path / "memory"
+        file_sessions = create_session_store("file", str(data_dir))
+        file_memories = create_memory_store("file", str(data_dir))
+        await file_sessions.append_messages("s1", [{"role": "user", "content": "hi"}])
+        await file_memories.add(
+            MemoryEntry(id="m1", content="remember this"),
+        )
+
+        assert (data_dir / "file" / "scopes").is_dir()
+        assert not (data_dir / "scopes").exists()
+
+        sqlite_sessions = create_session_store("sqlite", str(data_dir))
+        await sqlite_sessions.append_messages("s1", [{"role": "user", "content": "hi"}])
+
+        assert (data_dir / "sqlite" / "memory.db").is_file()
+        assert not (data_dir / "memory.db").exists()
+
     async def test_create_session_store_passes_redis_chunk_settings(self, monkeypatch):
-        from app.memory.stores import create_session_store, redis_store
+        from mini_agent.memory.stores import create_session_store, redis_store
 
         client = _fake_redis()
         monkeypatch.setattr(redis_store, "_new_redis_client", lambda _url, **_kwargs: client)
@@ -1097,7 +1117,7 @@ class TestMemoryConfig:
         assert loaded.metadata["messages_omitted"] is True
 
     def test_create_stores_supports_postgres_backend(self):
-        from app.memory.stores import create_stores
+        from mini_agent.memory.stores import create_stores
 
         sessions, memories = create_stores("postgres", postgres_dsn="postgresql://example/test")
 

@@ -19,7 +19,7 @@ Every adapter:
 
 ## Built-in adapters
 
-### `OpenAICompatProvider` ([app/providers/openai_compat.py](../app/providers/openai_compat.py))
+### `OpenAICompatProvider` ([mini_agent/providers/openai_compat.py](../mini_agent/providers/openai_compat.py))
 
 One adapter, five backends. Switch via env:
 
@@ -33,7 +33,7 @@ One adapter, five backends. Switch via env:
 
 Tool calls stream as `delta.tool_calls`; we accumulate by `index`, then emit one `Event("tool_call", ToolCall(...))` per call after the model finishes.
 
-### `AnthropicProvider` ([app/providers/anthropic_p.py](../app/providers/anthropic_p.py))
+### `AnthropicProvider` ([mini_agent/providers/anthropic_p.py](../mini_agent/providers/anthropic_p.py))
 
 Translates:
 
@@ -45,9 +45,9 @@ System messages are concatenated and passed in the `system` parameter (Anthropic
 
 ## Adding a new provider (4 steps)
 
-1. Create `app/providers/<vendor>.py` and import its SDK there (only there).
+1. Create `mini_agent/providers/<vendor>.py` and import its SDK there (only there).
 2. Implement an async `stream(messages, tools) -> AsyncIterator[Event]`.
-3. Add a branch in `get_provider()` in [app/providers/base.py](../app/providers/base.py).
+3. Add a branch in `get_provider()` in [mini_agent/providers/base.py](../mini_agent/providers/base.py).
 4. Document the toggle and any new env vars in [README.md](../README.md), this file, and [.prompts/changelog.md](changelog.md).
 
 ## Error handling

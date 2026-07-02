@@ -2,16 +2,16 @@ from __future__ import annotations
 
 from fastapi.testclient import TestClient
 
-from app.agent.messages import Event
-from app.api import chat, health, sessions
-from app.api.chat import ChatRequest, _incoming_messages
-from app.config import get_settings
-from app.extensions import include_service_modules
-from app.main import app
-from app.memory.compactor import RecentWindowCompactor, SummaryCompactor
-from app.memory.manager import MemoryManager
-from app.memory.models import MemoryEntry
-from app.memory.stores.memory_store import InMemoryMemoryStore, InMemorySessionStore
+from mini_agent.agent.messages import Event
+from mini_agent.api import chat, health, sessions
+from mini_agent.api.chat import ChatRequest, _incoming_messages
+from mini_agent.config import get_settings
+from mini_agent.extensions import include_service_modules
+from mini_agent.main import app
+from mini_agent.memory.compactor import RecentWindowCompactor, SummaryCompactor
+from mini_agent.memory.manager import MemoryManager
+from mini_agent.memory.models import MemoryEntry
+from mini_agent.memory.stores.memory_store import InMemoryMemoryStore, InMemorySessionStore
 
 
 class _ApiSummarizer:
@@ -86,7 +86,7 @@ def test_session_api_scope_filters(monkeypatch):
     import asyncio
 
     asyncio.run(setup())
-    monkeypatch.setattr("app.api.sessions.get_memory_manager", lambda: manager)
+    monkeypatch.setattr("mini_agent.api.sessions.get_memory_manager", lambda: manager)
 
     client = TestClient(app)
     resp = client.get("/api/sessions?tenant_id=t1&user_id=u1&app=job")
@@ -110,7 +110,7 @@ def test_session_list_does_not_return_full_messages(monkeypatch):
     import asyncio
 
     asyncio.run(setup())
-    monkeypatch.setattr("app.api.sessions.get_memory_manager", lambda: manager)
+    monkeypatch.setattr("mini_agent.api.sessions.get_memory_manager", lambda: manager)
 
     client = TestClient(app)
     resp = client.get("/api/sessions")
@@ -136,7 +136,7 @@ def test_memory_api_scope_filters(monkeypatch):
     import asyncio
 
     asyncio.run(setup())
-    monkeypatch.setattr("app.api.sessions.get_memory_manager", lambda: manager)
+    monkeypatch.setattr("mini_agent.api.sessions.get_memory_manager", lambda: manager)
 
     client = TestClient(app)
     resp = client.get("/api/memories?tenant_id=t1&user_id=u1&app=job")
@@ -164,7 +164,7 @@ def test_session_detail_returns_full_messages_after_compaction(monkeypatch):
     import asyncio
 
     asyncio.run(setup())
-    monkeypatch.setattr("app.api.sessions.get_memory_manager", lambda: manager)
+    monkeypatch.setattr("mini_agent.api.sessions.get_memory_manager", lambda: manager)
 
     client = TestClient(app)
     resp = client.get("/api/sessions/s1")
@@ -192,7 +192,7 @@ def test_session_compress_route_recent_strategy_does_not_update_summary(monkeypa
     import asyncio
 
     asyncio.run(setup())
-    monkeypatch.setattr("app.api.sessions.get_memory_manager", lambda: manager)
+    monkeypatch.setattr("mini_agent.api.sessions.get_memory_manager", lambda: manager)
 
     client = TestClient(app)
     resp = client.post("/api/sessions/s1/compress")

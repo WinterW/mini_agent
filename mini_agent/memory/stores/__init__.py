@@ -7,6 +7,10 @@ from pathlib import Path
 from ..protocol import MemoryStore, SessionStore
 
 
+def _backend_dir(data_dir: str, backend: str) -> Path:
+    return Path(data_dir) / backend
+
+
 def create_stores(
     backend: str,
     data_dir: str = "./data/memory",
@@ -72,12 +76,12 @@ def create_session_store(
 
     if backend == "sqlite":
         from .sqlite_store import SQLiteSessionStore
-        db = Path(data_dir) / "memory.db"
+        db = _backend_dir(data_dir, backend) / "memory.db"
         return SQLiteSessionStore(db)
 
     if backend == "file":
         from .file_store import FileSessionStore
-        return FileSessionStore(data_dir)
+        return FileSessionStore(_backend_dir(data_dir, backend))
 
     if backend == "redis":
         _RedisMemoryStore, RedisSessionStore = _import_redis_stores()
@@ -121,12 +125,12 @@ def create_memory_store(
 
     if backend == "sqlite":
         from .sqlite_store import SQLiteMemoryStore
-        db = Path(data_dir) / "memory.db"
+        db = _backend_dir(data_dir, backend) / "memory.db"
         return SQLiteMemoryStore(db)
 
     if backend == "file":
         from .file_store import FileMemoryStore
-        return FileMemoryStore(data_dir)
+        return FileMemoryStore(_backend_dir(data_dir, backend))
 
     if backend == "redis":
         RedisMemoryStore, _RedisSessionStore = _import_redis_stores()

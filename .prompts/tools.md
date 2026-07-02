@@ -24,11 +24,11 @@ Default values mark a parameter optional; arguments without defaults go into `re
 - Bound output sizes (max 64–256 KiB) — large tool results blow up the model's context.
 - Raise `ToolError("...")` for recoverable failures; the message is sent to the model so it can self-correct.
 - Async or sync are both fine; the registry handles both via `asyncio.to_thread`.
-- Built-in fs/edit/search tools must use the shared path policy in `app/tools/policy.py`; never resolve user paths directly.
+- Built-in fs/edit/search tools must use the shared path policy in `mini_agent/tools/policy.py`; never resolve user paths directly.
 
 ## Adding a new tool (3 steps)
 
-1. Create `app/tools/my_tool.py`:
+1. Create `mini_agent/tools/my_tool.py`:
 
 ```python
 from .registry import tool, ToolError
@@ -41,7 +41,7 @@ def my_tool(target: str, count: int = 1) -> str:
     return f"did {count}x: {target}"
 ```
 
-2. Import it once in [app/tools/__init__.py](../app/tools/__init__.py):
+2. Import it once in [mini_agent/tools/__init__.py](../mini_agent/tools/__init__.py):
 
 ```python
 from . import fs, http_fetch, my_tool, shell  # noqa: F401

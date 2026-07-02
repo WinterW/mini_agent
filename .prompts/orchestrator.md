@@ -8,7 +8,7 @@ Instead of one "god" orchestrator with many parameters, each business scenario w
 
 ## Building Blocks
 
-### AgentRunner (`app/runner.py`)
+### AgentRunner (`mini_agent/runner.py`)
 
 The minimal building block for creating and streaming an Agent. Stateless — does not handle sessions or memory.
 
@@ -31,7 +31,7 @@ Features:
 - Separates last user message from history for `Agent.run(user_input)`
 - Optional `on_new_messages` callback for per-run persistence. `last_new_messages` remains for compatibility but orchestrators should not use it for concurrent session saves.
 
-### DefaultOrchestrator (`app/orchestrator.py`)
+### DefaultOrchestrator (`mini_agent/orchestrator.py`)
 
 Generic building block for multi-turn chat. Public scenarios should wrap it
 instead of exposing all scope parameters to clients.
@@ -64,7 +64,7 @@ async for event in orch.run(
 
 Scenario orchestrators fix trusted business scope server-side:
 
-- `app/orchestrators/PersonalAssistantOrchestrator`: backs `/api/chat`, uses `personal/personal/assistant/default`, and accepts optional `session_id`.
+- `mini_agent/orchestrators/PersonalAssistantOrchestrator`: backs `/api/chat`, uses `personal/personal/assistant/default`, and accepts optional `session_id`.
 - `services/zhaopin/ZhaopinServiceOrchestrator`: optional company-specific extension. When `SERVICE_MODULES=services.zhaopin.api:router` is set, it backs `/api/service/zhaopin/chat`, accepts only `user_id` and `new_session`, uses `ok/{user_id}/zhaopin/default`, and owns current-session creation/reuse.
 
 ## Adding a New Scenario
@@ -75,7 +75,7 @@ Scenario orchestrators fix trusted business scope server-side:
 4. Register an API endpoint that uses your orchestrator
 
 Non-generic services should live under `services/` and be mounted through
-`SERVICE_MODULES` so `app/main.py` and `app/state.py` remain generic.
+`SERVICE_MODULES` so `mini_agent/main.py` and `mini_agent/state.py` remain generic.
 
 Example:
 
@@ -124,7 +124,7 @@ class MyOrchestrator:
         )
 ```
 
-## State Management (`app/state.py`)
+## State Management (`mini_agent/state.py`)
 
 Global singletons managed by `state.py`:
 - `get_skill_registry()` — discovered skills
@@ -133,7 +133,7 @@ Global singletons managed by `state.py`:
 - `get_default_orchestrator()` — DefaultOrchestrator instance
 - `get_personal_orchestrator()` — personal assistant scenario
 
-Initialization happens in `app/main.py` lifespan:
+Initialization happens in `mini_agent/main.py` lifespan:
 1. `init_skills()` — discover skills
 2. `init_memory()` — create stores based on `MEMORY_BACKEND` config
 

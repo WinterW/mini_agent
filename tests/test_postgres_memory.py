@@ -11,8 +11,8 @@ import uuid
 
 import pytest
 
-from app.memory.models import MemoryEntry
-from app.memory.stores.postgres_store import PostgresMemoryStore, PostgresSessionStore
+from mini_agent.memory.models import MemoryEntry
+from mini_agent.memory.stores.postgres_store import PostgresMemoryStore, PostgresSessionStore
 
 
 @pytest.fixture

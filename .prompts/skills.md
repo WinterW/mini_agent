@@ -38,11 +38,11 @@ A skill without a `description` is skipped (would be useless to the model).
 | `GitSource`          | `SKILLS_REPOS`             | shallow-clone a repo into the cache  |
 | `HttpSource`         | (programmatic)             | fetch from a remote JSON index       |
 
-Adding a new source = implement `SkillSource` and add a branch in `_build_sources()` in [app/state.py](../app/state.py).
+Adding a new source = implement `SkillSource` and add a branch in `_build_sources()` in [mini_agent/state.py](../mini_agent/state.py).
 
 ## Discovery & indexing
 
-[app/skills/loader.py](../app/skills/loader.py):
+[mini_agent/skills/loader.py](../mini_agent/skills/loader.py):
 
 1. Walks each source root for `**/SKILL.md`, max depth 6, skipping `.git`, `node_modules`, `__pycache__`, `.venv`, etc.
 2. Splits frontmatter from body via the regex `^---\n(.*?)\n---\n(.*)$`.

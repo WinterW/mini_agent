@@ -18,9 +18,9 @@ from collections.abc import AsyncIterator
 
 import pytest
 
-from app.agent import Agent, Message, ToolCall
-from app.agent.messages import Event
-from app.config import get_settings
+from mini_agent.agent import Agent, Message, ToolCall
+from mini_agent.agent.messages import Event
+from mini_agent.config import get_settings
 
 
 class ScriptedProvider:

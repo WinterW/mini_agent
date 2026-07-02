@@ -1,6 +1,6 @@
 # Memory System
 
-The memory system (`app/memory/`) provides session management, long-term memory, and context compaction. It is **completely independent** from the agent kernel — `app/agent/core.py` has zero dependency on it.
+The memory system (`mini_agent/memory/`) provides session management, long-term memory, and context compaction. It is **completely independent** from the agent kernel — `mini_agent/agent/core.py` has zero dependency on it.
 
 ## Architecture
 
@@ -68,6 +68,11 @@ MEMORY_SUMMARY_PROMPT_FILE=
 
 When `MEMORY_BACKEND=""` (default), the entire system is not initialized — zero overhead.
 
+Local disk-backed stores keep backend-specific artifacts under `MEMORY_DATA_DIR`:
+
+- `file`: `file/scopes/<tenant_id>/<user_id>/<app>/<namespace>/...`
+- `sqlite`: `sqlite/memory.db` plus SQLite WAL sidecar files
+
 Backend positioning:
 
 - `memory`: in-process testing and temporary runs; scope indexes avoid scanning unrelated users.
@@ -76,7 +81,7 @@ Backend positioning:
 - `redis`: Redis v2 service backend. Session metadata is stored separately from chunked append-only message lists, list/detail/context reads avoid full-history work unless requested, all scope keys use Redis Cluster hash tags, and session meta/message chunks have TTL by default. Long-term memory uses bounded ZSET indexes plus the generic `KeywordRetriever`; RediSearch/vector search is intentionally not part of this backend.
 - `postgres`: durable service backend using asyncpg, normalized session messages, JSONB metadata/tags, and relational indexes. It is the preferred built-in direction for service long-term memory and complete durable storage; pgvector/semantic search is intentionally left for a later retriever.
 
-SQLite stores serialize access through an async lock per store instance. FTS queries are tokenized and quoted before reaching SQLite so punctuation in user queries does not break search syntax. `MEMORY_CONTEXT_STRATEGY=summary` uses the provider-neutral `Summarizer` protocol. The outer `app/summarizer.py` adapter translates summary requests into the agent/provider `Message` and `Event` contract, while `app/state.py` composes the adapter with `SummaryCompactor`. Summary can use `MEMORY_SUMMARY_PROVIDER` / `MEMORY_SUMMARY_MODEL` and a custom env/file prompt; empty values reuse the main agent provider and model.
+SQLite stores serialize access through an async lock per store instance. FTS queries are tokenized and quoted before reaching SQLite so punctuation in user queries does not break search syntax. `MEMORY_CONTEXT_STRATEGY=summary` uses the provider-neutral `Summarizer` protocol. The outer `mini_agent/summarizer.py` adapter translates summary requests into the agent/provider `Message` and `Event` contract, while `mini_agent/state.py` composes the adapter with `SummaryCompactor`. Summary can use `MEMORY_SUMMARY_PROVIDER` / `MEMORY_SUMMARY_MODEL` and a custom env/file prompt; empty values reuse the main agent provider and model.
 
 File stores write metadata and memory records atomically through a temporary file and reject unsafe path segments such as `..` or embedded separators. SQLite and PostgreSQL store session messages separately from session metadata so lists and recent-window loads do not read full transcripts. Redis stores encode all scope/id/tag segments before building keys and use same-slot pipelines/ZSET indexes instead of global scans.
 
@@ -130,7 +135,7 @@ await manager.save_turn(
 
 ## REST API
 
-Session and memory management is exposed via `app/api/sessions.py`:
+Session and memory management is exposed via `mini_agent/api/sessions.py`:
 
 | Route | Method | Purpose |
 |-------|--------|---------|

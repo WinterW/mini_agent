@@ -8,17 +8,17 @@
 - One module = one purpose. If a file approaches 300 lines, consider splitting.
 - `from __future__ import annotations` so all type hints are stringified — no runtime cost.
 - Keep imports ordered (stdlib, third-party, first-party). `ruff` enforces this.
-- Avoid global mutable state outside [app/state.py](../app/state.py).
+- Avoid global mutable state outside [mini_agent/state.py](../mini_agent/state.py).
 
 ## Module boundaries
 
 | Layer           | May import                                                       |
 |-----------------|------------------------------------------------------------------|
-| `app/agent/`    | `app/agent/messages.py`, `app/tools/registry`                    |
-| `app/providers/`| `openai`, `anthropic`, `app/agent/messages.py`                   |
-| `app/tools/`    | stdlib, `httpx`. **Not** `app/agent/`, **not** vendor SDKs.      |
-| `app/skills/`   | `app/tools/registry`, stdlib, `yaml`                             |
-| `app/api/`      | everything; only HTTP concerns                                   |
+| `mini_agent/agent/`    | `mini_agent/agent/messages.py`, `mini_agent/tools/registry`                    |
+| `mini_agent/providers/`| `openai`, `anthropic`, `mini_agent/agent/messages.py`                   |
+| `mini_agent/tools/`    | stdlib, `httpx`. **Not** `mini_agent/agent/`, **not** vendor SDKs.      |
+| `mini_agent/skills/`   | `mini_agent/tools/registry`, stdlib, `yaml`                             |
+| `mini_agent/api/`      | everything; only HTTP concerns                                   |
 
 Import direction is one-way. Cycles are bugs.
 
@@ -30,12 +30,12 @@ Import direction is one-way. Cycles are bugs.
 
 ## Logging
 
-`logging` from stdlib, configured in [app/main.py](../app/main.py). One logger per module: `logger = logging.getLogger(__name__)`. No prints in library code.
+`logging` from stdlib, configured in [mini_agent/main.py](../mini_agent/main.py). One logger per module: `logger = logging.getLogger(__name__)`. No prints in library code.
 
 ## Tests
 
 - `pytest` + `pytest-asyncio` in `auto` mode (already in `pyproject.toml`).
-- Tests live under `tests/` and mirror the `app/` layout.
+- Tests live under `tests/` and mirror the `mini_agent/` layout.
 - Provider tests use the `ScriptedProvider` mock — never hit a real LLM in CI.
 - Avoid global state leakage: use `tmp_path`, bind `ContextVar`s with explicit reset.
 
@@ -57,7 +57,7 @@ The same checklist is summarized at the bottom of [AGENT.md](../AGENT.md) — ke
 
 ## Example: adding a new built-in tool
 
-1. Edit [app/tools/](../app/tools/) — see [tools.md](tools.md).
+1. Edit [mini_agent/tools/](../mini_agent/tools/) — see [tools.md](tools.md).
 2. Run `uv run pytest tests/test_tools.py`.
 3. Update [.prompts/tools.md](tools.md) "Built-in tools" table.
-4. `echo "$(date -I) - add tool foo - touched: app/tools/foo.py, .prompts/tools.md" >> .prompts/changelog.md`.
+4. `echo "$(date -I) - add tool foo - touched: mini_agent/tools/foo.py, .prompts/tools.md" >> .prompts/changelog.md`.

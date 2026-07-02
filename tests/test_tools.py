@@ -4,10 +4,10 @@ from __future__ import annotations
 
 import pytest
 
-from app.config import Settings, get_settings
-from app.tools import REGISTRY, configured_registry, visible_specs
-from app.tools.http_fetch import _validate_url
-from app.tools.registry import ToolError, tool
+from mini_agent.config import Settings, get_settings
+from mini_agent.tools import REGISTRY, configured_registry, visible_specs
+from mini_agent.tools.http_fetch import _validate_url
+from mini_agent.tools.registry import ToolError, tool
 
 
 def test_builtin_tools_registered():
@@ -93,7 +93,7 @@ async def test_fs_rejects_symlink_escape(monkeypatch, tmp_path):
     link = allowed / "link.txt"
     link.symlink_to(outside)
 
-    from app.tools.policy import resolve_workspace_path
+    from mini_agent.tools.policy import resolve_workspace_path
 
     with pytest.raises(ToolError, match="outside allowed workspace"):
         resolve_workspace_path(str(link), must_exist=True)

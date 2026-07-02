@@ -1,6 +1,6 @@
 # Agent loop
 
-The loop lives entirely in [app/agent/core.py](../app/agent/core.py) and emits a stream of `Event`s defined in [app/agent/messages.py](../app/agent/messages.py).
+The loop lives entirely in [mini_agent/agent/core.py](../mini_agent/agent/core.py) and emits a stream of `Event`s defined in [mini_agent/agent/messages.py](../mini_agent/agent/messages.py).
 
 ## State machine
 

@@ -6,18 +6,19 @@ import asyncio
 from collections.abc import AsyncIterator
 from unittest.mock import patch
 
-from app.agent.messages import Event, Message
-from app.memory.manager import MemoryManager
-from app.memory.stores.memory_store import InMemoryMemoryStore, InMemorySessionStore
-from app.orchestrator import DefaultOrchestrator
-from app.orchestrators.personal import (
+from mini_agent.agent.messages import Event, Message
+from mini_agent.memory.manager import MemoryManager
+from mini_agent.memory.stores.memory_store import InMemoryMemoryStore, InMemorySessionStore
+from mini_agent.orchestrator import DefaultOrchestrator
+from mini_agent.orchestrators.personal import (
     PERSONAL_APP,
     PERSONAL_TENANT,
     PERSONAL_USER,
     PersonalAssistantOrchestrator,
 )
-from app.runner import AgentRunner
-from app.tools.registry import ToolRegistry
+from mini_agent.runner import AgentRunner
+from mini_agent.skills.registry import SkillRegistry
+from mini_agent.tools.registry import ToolRegistry
 from services.zhaopin.orchestrator import (
     ZHAOPIN_APP,
     ZHAOPIN_NAMESPACE,
@@ -50,7 +51,7 @@ class TestAgentRunner:
             Event("done", None),
         ])
 
-        with patch("app.runner.get_provider", return_value=provider):
+        with patch("mini_agent.runner.get_provider", return_value=provider):
             events = []
             async for ev in runner.run(
                 [Message("user", "Hi")],
@@ -72,7 +73,7 @@ class TestAgentRunner:
             Event("done", None),
         ])
 
-        with patch("app.runner.get_provider", return_value=provider):
+        with patch("mini_agent.runner.get_provider", return_value=provider):
             async for _ in runner.run([Message("user", "hello")]):
                 pass
 
@@ -93,8 +94,8 @@ class TestAgentRunner:
             Event("done", None),
         ])
 
-        with patch("app.runner.get_provider", return_value=provider):
-            with patch("app.runner.Agent") as MockAgent:
+        with patch("mini_agent.runner.get_provider", return_value=provider):
+            with patch("mini_agent.runner.Agent") as MockAgent:
                 MockAgent.return_value.messages = [
                     Message("system", "sys"),
                     Message("user", "hi"),
@@ -117,7 +118,7 @@ class TestAgentRunner:
 
     async def test_skill_registry_bound_during_run(self):
         """skill_registry is bound via ContextVar during run()."""
-        from app.skills.registry import current_skill_registry
+        from mini_agent.skills.registry import current_skill_registry
 
         runner = AgentRunner(tool_registry=ToolRegistry(), max_steps=5)
 
@@ -136,12 +137,31 @@ class TestAgentRunner:
 
         provider.stream = capturing_stream
 
-        with patch("app.runner.get_provider", return_value=provider):
+        with patch("mini_agent.runner.get_provider", return_value=provider):
             async for _ in runner.run([Message("user", "hi")]):
                 pass
 
-        # ContextVar should have been None (no skill_registry set) but was bound
-        # The key point: bind/reset happens in runner, not in chat.py
+        assert observed == [None]
+
+    async def test_run_aclose_with_skill_registry_does_not_raise_context_reset_error(self):
+        """Closing a streaming run early must not leak ContextVar reset errors."""
+        runner = AgentRunner(
+            tool_registry=ToolRegistry(),
+            skill_registry=SkillRegistry(),
+            max_steps=5,
+        )
+
+        provider = ScriptedProvider([
+            Event("token", {"text": "partial"}),
+            Event("token", {"text": "still going"}),
+            Event("done", None),
+        ])
+
+        with patch("mini_agent.runner.get_provider", return_value=provider):
+            stream = runner.run([Message("user", "hi")])
+            first = await anext(stream)
+            assert first.type == "step"
+            await stream.aclose()
 
 
 class TestDefaultOrchestrator:
@@ -155,7 +175,7 @@ class TestDefaultOrchestrator:
             Event("done", None),
         ])
 
-        with patch("app.runner.get_provider", return_value=provider):
+        with patch("mini_agent.runner.get_provider", return_value=provider):
             events = []
             async for ev in orch.run(
                 messages=[Message("user", "Hello")],
@@ -180,7 +200,7 @@ class TestDefaultOrchestrator:
             Event("done", None),
         ])
 
-        with patch("app.runner.get_provider", return_value=provider):
+        with patch("mini_agent.runner.get_provider", return_value=provider):
             events = []
             async for ev in orch.run(
                 messages=[Message("user", "Remember this")],
@@ -214,7 +234,7 @@ class TestDefaultOrchestrator:
             Event("done", None),
         ])
 
-        with patch("app.runner.get_provider", return_value=provider):
+        with patch("mini_agent.runner.get_provider", return_value=provider):
             with patch.object(runner, "run", wraps=runner.run) as mock_run:
                 async for _ in orch.run(
                     messages=[Message("user", "hi")],
@@ -243,7 +263,7 @@ class TestDefaultOrchestrator:
                 yield Event("done", None)
 
         async def run_one(session_id: str, text: str):
-            with patch("app.runner.get_provider", return_value=EchoProvider()):
+            with patch("mini_agent.runner.get_provider", return_value=EchoProvider()):
                 async for _ in orch.run([Message("user", text)], session_id=session_id):
                     pass
 
@@ -268,7 +288,7 @@ class TestDefaultOrchestrator:
             Event("done", None),
         ])
 
-        with patch("app.runner.get_provider", return_value=provider):
+        with patch("mini_agent.runner.get_provider", return_value=provider):
             async for _ in orch.run(
                 messages=[Message("user", "hello")],
                 session_id="s1",
@@ -303,7 +323,7 @@ class TestScenarioOrchestrators:
             Event("done", None),
         ])
 
-        with patch("app.runner.get_provider", return_value=provider):
+        with patch("mini_agent.runner.get_provider", return_value=provider):
             async for _ in orch.run(
                 messages=[Message("user", "hello")],
                 session_id="personal-session",
@@ -336,7 +356,7 @@ class TestScenarioOrchestrators:
 
         async def run_once(text: str):
             events = []
-            with patch("app.runner.get_provider", return_value=EchoProvider()):
+            with patch("mini_agent.runner.get_provider", return_value=EchoProvider()):
                 async for event in orch.run([Message("user", text)], user_id="u1"):
                     events.append(event)
             return events
@@ -378,7 +398,7 @@ class TestScenarioOrchestrators:
 
         async def run_once(text: str, *, new_session: bool = False):
             events = []
-            with patch("app.runner.get_provider", return_value=CapturingProvider()):
+            with patch("mini_agent.runner.get_provider", return_value=CapturingProvider()):
                 async for event in orch.run(
                     [Message("user", text)],
                     user_id="u1",

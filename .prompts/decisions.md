@@ -8,7 +8,7 @@ Each ADR follows the **Context / Decision / Consequences** template.
 
 **Context.** OpenAI, DeepSeek, Qwen, vLLM, and Ollama all expose the same Chat Completions wire format. Maintaining five separate adapters would be redundant and would multiply the surface area for streaming + tool-call bugs.
 
-**Decision.** Use the official `openai` Python SDK with `base_url` overridden via env. One adapter ([app/providers/openai_compat.py](../app/providers/openai_compat.py)) covers all five backends.
+**Decision.** Use the official `openai` Python SDK with `base_url` overridden via env. One adapter ([mini_agent/providers/openai_compat.py](../mini_agent/providers/openai_compat.py)) covers all five backends.
 
 **Consequences.**
 - Pro: ~150 LOC adapter, single bug to fix when the protocol shifts.
@@ -115,7 +115,7 @@ Each ADR follows the **Context / Decision / Consequences** template.
 
 **Context.** Service clients are not trusted to choose tenant, app, namespace, or session policy. The memory layer must stay generic, but public APIs should expose only business-safe inputs.
 
-**Decision.** Split public orchestration by scenario. `/api/chat` is the personal assistant endpoint with fixed personal scope. Company-specific service routers live under `services/` and are mounted by `SERVICE_MODULES` so `app/main.py` and `app/state.py` stay generic. The zhaopin extension accepts only `user_id`, messages, and `new_session`, while `ZhaopinServiceOrchestrator` fixes `tenant_id=ok`, `app=zhaopin`, `namespace=default`, and resolves the user's current active session.
+**Decision.** Split public orchestration by scenario. `/api/chat` is the personal assistant endpoint with fixed personal scope. Company-specific service routers live under `services/` and are mounted by `SERVICE_MODULES` so `mini_agent/main.py` and `mini_agent/state.py` stay generic. The zhaopin extension accepts only `user_id`, messages, and `new_session`, while `ZhaopinServiceOrchestrator` fixes `tenant_id=ok`, `app=zhaopin`, `namespace=default`, and resolves the user's current active session.
 
 **Consequences.**
 - Pro: public APIs cannot cross memory scope by passing forged tenant/app/namespace values.
@@ -129,10 +129,23 @@ Each ADR follows the **Context / Decision / Consequences** template.
 
 **Context.** The memory package is intended to remain reusable and independent from the agent kernel and vendor-facing providers. Its original `LLMSummarizer` constructed agent `Message` objects and consumed provider `Event` objects inside `memory/compactor.py`, violating that boundary.
 
-**Decision.** Keep only the provider-neutral `Summarizer` protocol and compaction policy in `app/memory/`. Move `LLMSummarizer` to `app/summarizer.py`, where it may depend on both memory's protocol and the agent/provider contract. Compose the adapter in `app/state.py` and enforce the boundary with an import test.
+**Decision.** Keep only the provider-neutral `Summarizer` protocol and compaction policy in `mini_agent/memory/`. Move `LLMSummarizer` to `mini_agent/summarizer.py`, where it may depend on both memory's protocol and the agent/provider contract. Compose the adapter in `mini_agent/state.py` and enforce the boundary with an import test.
 
 **Consequences.**
-- Pro: `app/memory/` can be reused with rule-based, remote, or alternate-framework summarizers without importing the agent kernel.
+- Pro: `mini_agent/memory/` can be reused with rule-based, remote, or alternate-framework summarizers without importing the agent kernel.
 - Pro: provider message/event translation has one explicit composition boundary.
 - Pro: future accidental imports from agent/tools/providers into memory fail tests.
 - Con: the application has one additional adapter module to wire during startup.
+
+---
+
+## ADR-011: Python package namespace is `mini_agent`
+
+**Context.** The framework is intended to be installed as a dependency inside domain-specific services. A generic top-level package named `app` collides with common FastAPI service layouts and makes path dependencies ambiguous.
+
+**Decision.** Rename the Python package from `app` to `mini_agent`, while keeping the distribution name `mini-agent`.
+
+**Consequences.**
+- Pro: downstream services can keep their own `app/` package without import collisions.
+- Pro: imports clearly distinguish framework code from service code.
+- Con: all internal imports, tests, Docker startup commands, and docs must use `mini_agent.*`.

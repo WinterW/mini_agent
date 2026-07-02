@@ -105,12 +105,16 @@ class AgentRunner:
 
         input_count = len(agent.messages)
 
-        token = bind_skill_registry(self.skill_registry)
+        token = bind_skill_registry(self.skill_registry) if self.skill_registry is not None else None
         try:
             async for ev in agent.run(last_user):
                 yield ev
         finally:
-            reset_skill_registry(token)
+            if token is not None:
+                try:
+                    reset_skill_registry(token)
+                except ValueError:
+                    logger.debug("skill registry context token was finalized in a different context")
             new_messages = [m.to_dict() for m in agent.messages[input_count:]]
             self._last_new_messages = new_messages
             if on_new_messages is not None:

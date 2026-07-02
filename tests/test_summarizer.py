@@ -2,8 +2,8 @@
 
 from __future__ import annotations
 
-from app.agent.messages import Event, Message
-from app.summarizer import LLMSummarizer
+from mini_agent.agent.messages import Event, Message
+from mini_agent.summarizer import LLMSummarizer
 
 
 async def test_llm_summarizer_uses_message_objects_and_full_delta_for_provider():

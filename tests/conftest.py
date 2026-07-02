@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import pytest
 
-from app.config import get_settings
+from mini_agent.config import get_settings
 
 
 @pytest.fixture(autouse=True)

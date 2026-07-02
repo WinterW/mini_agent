@@ -3,29 +3,29 @@
 A minimal but complete general-purpose LLM agent: Python + FastAPI + a single-file Web UI. Supports OpenAI, Anthropic, OpenAI-compatible endpoints (DeepSeek / Qwen / vLLM) and Ollama, with tool calling, SSE streaming, and consumption of the SKILL.md ecosystem.
 
 ## TL;DR
-- Entry: [app/main.py](app/main.py) (FastAPI). UI: [web/index.html](web/index.html).
-- Core loop: [app/agent/core.py](app/agent/core.py), provider-agnostic.
-- Run: `uv run uvicorn app.main:app --reload` then open http://localhost:8000
+- Entry: [mini_agent/main.py](mini_agent/main.py) (FastAPI). UI: [web/index.html](web/index.html).
+- Core loop: [mini_agent/agent/core.py](mini_agent/agent/core.py), provider-agnostic.
+- Run: `uv run uvicorn mini_agent.main:app --reload` then open http://localhost:8000
 
 ## Module boundaries (one-line rules)
-- [app/agent/](app/agent/) only depends on [app/agent/messages.py](app/agent/messages.py); **must not import** any LLM SDK.
-- [app/providers/](app/providers/) is the **only** place allowed to import `openai` / `anthropic`.
-- [app/tools/](app/tools/) functions must be decorated with `@tool` and use JSON-serializable arg types.
+- [mini_agent/agent/](mini_agent/agent/) only depends on [mini_agent/agent/messages.py](mini_agent/agent/messages.py); **must not import** any LLM SDK.
+- [mini_agent/providers/](mini_agent/providers/) is the **only** place allowed to import `openai` / `anthropic`.
+- [mini_agent/tools/](mini_agent/tools/) functions must be decorated with `@tool` and use JSON-serializable arg types.
 - Built-in file/edit/search tools must resolve paths through the shared tool policy (`TOOL_WORKSPACE_ROOTS`); shell/http_fetch safety switches live in config.
-- [app/skills/](app/skills/) handles SKILL.md discovery and exposes `list_skills` / `load_skill` / `run_skill_script` as regular tools.
-- [app/memory/](app/memory/) is a standalone package — **must not import** from agent/tools/providers.
-- [app/summarizer.py](app/summarizer.py) adapts the provider message/event contract to memory's provider-neutral `Summarizer` protocol.
+- [mini_agent/skills/](mini_agent/skills/) handles SKILL.md discovery and exposes `list_skills` / `load_skill` / `run_skill_script` as regular tools.
+- [mini_agent/memory/](mini_agent/memory/) is a standalone package — **must not import** from agent/tools/providers.
+- [mini_agent/summarizer.py](mini_agent/summarizer.py) adapts the provider message/event contract to memory's provider-neutral `Summarizer` protocol.
 - Memory records are scoped by `tenant_id/user_id/app/namespace`; scenario orchestrators must fix trusted scope server-side for public APIs.
-- [app/runner.py](app/runner.py) is a stateless building block — creates and streams an Agent.
-- [app/orchestrator.py](app/orchestrator.py) is the generic Runner + Memory building block.
-- [app/orchestrators/](app/orchestrators/) contains built-in scenario orchestrators such as personal assistant.
-- [services/](services/) contains optional company/service extensions loaded by `SERVICE_MODULES`; keep non-generic business services out of `app/main.py` and `app/state.py`.
-- [app/api/](app/api/) does HTTP/SSE encoding only — no business logic.
+- [mini_agent/runner.py](mini_agent/runner.py) is a stateless building block — creates and streams an Agent.
+- [mini_agent/orchestrator.py](mini_agent/orchestrator.py) is the generic Runner + Memory building block.
+- [mini_agent/orchestrators/](mini_agent/orchestrators/) contains built-in scenario orchestrators such as personal assistant.
+- [services/](services/) contains optional company/service extensions loaded by `SERVICE_MODULES`; keep non-generic business services out of `mini_agent/main.py` and `mini_agent/state.py`.
+- [mini_agent/api/](mini_agent/api/) does HTTP/SSE encoding only — no business logic.
 
 ## Common commands
 - Install: `uv sync` (or `uv pip install -e ".[dev]"`)
 - Test: `uv run pytest`
-- Serve (dev): `uv run uvicorn app.main:app --reload`
+- Serve (dev): `uv run uvicorn mini_agent.main:app --reload`
 - Docker: `docker compose up -d --build`
 - Docker + local Ollama: `docker compose --profile ollama up -d --build`
 - Tail logs: `docker compose logs -f app`

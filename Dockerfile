@@ -22,7 +22,7 @@ RUN if [ -f uv.lock ]; then \
         uv sync --no-dev --no-install-project ; \
     fi
 
-COPY app ./app
+COPY mini_agent ./mini_agent
 COPY web ./web
 COPY README.md ./
 
@@ -56,4 +56,4 @@ HEALTHCHECK --interval=30s --timeout=3s --start-period=10s --retries=3 \
     CMD curl -fsS http://127.0.0.1:8000/healthz || exit 1
 
 ENTRYPOINT ["/usr/bin/tini", "--"]
-CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000"]
+CMD ["uvicorn", "mini_agent.main:app", "--host", "0.0.0.0", "--port", "8000"]

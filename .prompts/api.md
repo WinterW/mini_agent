@@ -1,6 +1,6 @@
 # API
 
-All HTTP routes are mounted in [app/main.py](../app/main.py) under FastAPI. Static UI is at `/`.
+All HTTP routes are mounted in [mini_agent/main.py](../mini_agent/main.py) under FastAPI. Static UI is at `/`.
 
 ## `POST /api/chat` — Server-Sent Events
 

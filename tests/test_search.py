@@ -4,8 +4,8 @@ from __future__ import annotations
 
 import pytest
 
-from app.tools import REGISTRY
-from app.tools.registry import ToolError
+from mini_agent.tools import REGISTRY
+from mini_agent.tools.registry import ToolError
 
 
 @pytest.fixture

@@ -58,7 +58,7 @@ docker compose up -d --build
 
 | Mount                                      | Purpose                                         |
 |--------------------------------------------|-------------------------------------------------|
-| `./skills:/app/skills:ro`                  | Project-local skill folder (read-only).         |
+| `./skills:/app/skills:ro`                         | Project-local skill folder (read-only).         |
 | `${HOME}/.claude/skills:/skills-extra:ro`  | Mount Claude Code skill library directly.       |
 | `mini-agent-cache:/home/agent/.cache`      | Persistent cache for git/http skill sources.    |
 | `mini-agent-data:/app/data`                | Persistent file/sqlite memory data.             |

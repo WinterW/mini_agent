@@ -11,9 +11,9 @@ from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field
 
-from app.agent.messages import Message
-from app.config import get_settings
-from app.state import get_agent_runner, get_memory_manager
+from mini_agent.agent.messages import Message
+from mini_agent.config import get_settings
+from mini_agent.state import get_agent_runner, get_memory_manager
 
 from .orchestrator import ZhaopinServiceOrchestrator
 

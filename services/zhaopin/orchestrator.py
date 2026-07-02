@@ -8,10 +8,10 @@ from __future__ import annotations
 
 from collections.abc import AsyncIterator
 
-from app.agent.messages import Event, Message
-from app.memory.manager import MemoryManager
-from app.orchestrator import DefaultOrchestrator
-from app.runner import AgentRunner
+from mini_agent.agent.messages import Event, Message
+from mini_agent.memory.manager import MemoryManager
+from mini_agent.orchestrator import DefaultOrchestrator
+from mini_agent.runner import AgentRunner
 
 ZHAOPIN_TENANT = "ok"
 ZHAOPIN_APP = "zhaopin"

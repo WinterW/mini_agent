@@ -83,7 +83,7 @@ sequenceDiagram
 - **Process-global SkillRegistry via ContextVar**: the Agent binds the registry per run so the global `@tool` functions can read it without dependency injection plumbing through every tool signature.
 - **Tool policy is shared**: filesystem, edit, and search tools resolve paths through one workspace-root policy; shell and HTTP fetch read explicit config switches before executing.
 - **Scenario orchestrators own business scope**: public APIs do not accept memory scope from untrusted clients. Each scenario fixes tenant/app/namespace and session policy before calling `MemoryManager`.
-- **LLM summarization is an outer adapter**: `memory/` owns only the provider-neutral `Summarizer` protocol and compaction policy. `app/summarizer.py` translates that protocol to agent `Message` and provider `Event` objects, and `state.py` composes them.
-- **Company services are optional extensions**: non-generic services live under `services/` and are mounted by `SERVICE_MODULES`, so `app/main.py` and `app/state.py` do not import business-specific modules.
+- **LLM summarization is an outer adapter**: `memory/` owns only the provider-neutral `Summarizer` protocol and compaction policy. `mini_agent/summarizer.py` translates that protocol to agent `Message` and provider `Event` objects, and `state.py` composes them.
+- **Company services are optional extensions**: non-generic services live under `services/` and are mounted by `SERVICE_MODULES`, so `mini_agent/main.py` and `mini_agent/state.py` do not import business-specific modules.
 
 For specifics on each box see the topical docs in `.prompts/`.

@@ -25,7 +25,7 @@ git clone <this repo> mini_agent && cd mini_agent
 uv sync
 cp .env.example .env
 # edit .env — set LLM_API_KEY (or use Ollama, see below)
-uv run uvicorn app.main:app --reload
+uv run uvicorn mini_agent.main:app --reload
 # open http://localhost:8000
 ```
 
@@ -83,7 +83,7 @@ LLM_API_KEY=EMPTY
 
 ## Adding a tool (3 lines)
 
-Create `app/tools/my_tool.py`:
+Create `mini_agent/tools/my_tool.py`:
 
 ```python
 from .registry import tool
@@ -94,7 +94,7 @@ def my_tool(target: str, count: int = 1) -> str:
     return f"did {count}x: {target}"
 ```
 
-Then add `from . import my_tool` to [app/tools/\_\_init\_\_.py](app/tools/__init__.py). Restart. Done — the model sees it on the next chat call.
+Then add `from . import my_tool` to [mini_agent/tools/\_\_init\_\_.py](mini_agent/tools/__init__.py). Restart. Done — the model sees it on the next chat call.
 
 Full guide: [.prompts/tools.md](.prompts/tools.md).
 
@@ -112,7 +112,7 @@ Authoring your own skill is one Markdown file with frontmatter — see [.prompts
 ## Project layout
 
 ```
-app/
+mini_agent/
   agent/          # core loop, message/event model, prompts (no LLM SDK imports)
   providers/      # OpenAICompat + Anthropic adapters (the only place SDKs are imported)
   tools/          # @tool registry + built-in tools
@@ -139,7 +139,7 @@ Detailed map: [.prompts/architecture.md](.prompts/architecture.md).
 uv sync
 uv run pytest
 uv run ruff check app tests services
-uv run uvicorn app.main:app --reload
+uv run uvicorn mini_agent.main:app --reload
 ```
 
 Redis memory backend is optional:
@@ -213,7 +213,7 @@ Full contract: [.prompts/api.md](.prompts/api.md).
 
 Memory-backed session and memory routes are scoped by `tenant_id`, `user_id`, `app`, and `namespace`. Public scenario APIs do not expose those scope fields; each orchestrator fixes them server-side.
 
-Optional service routers are loaded from `SERVICE_MODULES` in `module:attribute` format. For example, `SERVICE_MODULES=services.zhaopin.api:router` mounts `/api/service/zhaopin/chat` without importing that company-specific service from `app/main.py` or `app/state.py`.
+Optional service routers are loaded from `SERVICE_MODULES` in `module:attribute` format. For example, `SERVICE_MODULES=services.zhaopin.api:router` mounts `/api/service/zhaopin/chat` without importing that company-specific service from `mini_agent/main.py` or `mini_agent/state.py`.
 
 ## Tool safety configuration
 

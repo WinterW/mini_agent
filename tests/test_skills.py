@@ -6,15 +6,15 @@ import textwrap
 
 import pytest
 
-from app.agent import Agent
-from app.skills.loader import SkillLoader, parse_skill_md
-from app.skills.registry import (
+from mini_agent.agent import Agent
+from mini_agent.skills.loader import SkillLoader, parse_skill_md
+from mini_agent.skills.registry import (
     SkillRegistry,
     bind_skill_registry,
     reset_skill_registry,
 )
-from app.skills.tools import list_skills, load_skill, run_skill_script
-from app.tools.registry import ToolError
+from mini_agent.skills.tools import list_skills, load_skill, run_skill_script
+from mini_agent.tools.registry import ToolError
 
 
 def _write_skill(root, name, description, body="Body.", allowed_tools=None):
@@ -142,8 +142,8 @@ async def test_run_skill_script_requires_trust(tmp_path):
 
 @pytest.mark.asyncio
 async def test_refresh_skills_updates_existing_runner_registry(monkeypatch, tmp_path):
-    import app.state as state
-    from app.config import get_settings
+    import mini_agent.state as state
+    from mini_agent.config import get_settings
 
     monkeypatch.setenv("SKILLS_PATHS", str(tmp_path))
     monkeypatch.setenv("SKILLS_TRUSTED_PATHS", str(tmp_path))
